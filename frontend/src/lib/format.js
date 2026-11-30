@@ -1,0 +1,44 @@
+export const DISK_GB = 375
+
+const STATES = {
+  defined: ['Down', 'badge-pending'],
+  building: ['Bringing up', 'badge-initializing'],
+  running: ['Running', 'badge-running'],
+  changing: ['Changing', 'badge-initializing'],
+  stopping: ['Bringing down', 'badge-cooldown'],
+  failed: ['Failed', 'badge-failed'],
+  deleting: ['Deleting', 'badge-cancelled'],
+}
+
+export const stateLabel = (state) => (STATES[state] || [state])[0]
+export const stateBadge = (state) => `badge ${(STATES[state] || [null, 'badge-pending'])[1]}`
+export const isBusy = (state) => ['building', 'changing', 'stopping', 'deleting'].includes(state)
+
+const ACTIONS = { defined: ['up', 'edit', 'delete'], running: ['down', 'delete'], failed: ['retry', 'down', 'delete'] }
+export const actionsFor = (state) => ACTIONS[state] || []
+
+export function capacity(disks, diskGb = DISK_GB) {
+  return `${disks} x ${diskGb} GB (${(disks * diskGb).toLocaleString('en-US')} GB)`
+}
+
+// The zone actually secured, or what the definition asks for.
+export function zoneLabel(cluster) {
+  if (cluster.zone) return cluster.zone
+  const asked = cluster.definition?.zones?.[0]
+  return !asked || asked === 'any' ? 'Any zone (chosen at bring-up)' : asked
+}
+
+// The API sends naive UTC timestamps.
+export function parseUtc(ts) {
+  return new Date(/Z$|[+-]\d\d:\d\d$/.test(ts) ? ts : ts + 'Z')
+}
+
+export function since(ts, now = new Date()) {
+  const minutes = Math.floor((now - parseUtc(ts)) / 60000)
+  if (minutes < 1) return 'under a minute'
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+export const DOWN_WARNING = 'Bring this cluster down? Its nodes are deleted and all data on their local NVMe disks is lost. The definition is kept.'
+export const DELETE_WARNING = 'Delete this cluster? Its nodes, its definition and all data on their local NVMe disks are lost.'

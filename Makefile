@@ -10,4 +10,8 @@ render-check:
 terraform-test:
 	terraform/cluster/tests/validation.sh
 
-test: backend-test render-check terraform-test
+frontend-test:
+	cd frontend && npx vitest run
+
+test: backend-test render-check terraform-test frontend-test
+	@echo "all offline checks passed"

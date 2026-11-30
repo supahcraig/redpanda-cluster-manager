@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+frontend/build/
+.terraform/
+*.tfstate*
+.superpowers/
+backend/static/
+work/
+*.db

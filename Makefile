@@ -7,4 +7,7 @@ backend-test:
 render-check:
 	scripts/render-check.sh
 
-test: backend-test render-check
+terraform-test:
+	terraform/cluster/tests/validation.sh
+
+test: backend-test render-check terraform-test

@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 # Stand-in for terraform. Records each call (cwd and arguments) in $STUB/calls and
-# plays back canned output: $STUB/<command>.out and exit code $STUB/<command>.rc.
+# plays back canned output and exit code: $STUB/<command>.out and .rc, or for the
+# Nth call of that command (from 1) $STUB/<command>.out.N and .rc.N when they exist.
+# $STUB/<command>.sleep makes the command wait until interrupted (SIGINT ends it with exit 0).
 cmd="$1"
 printf '%s\t%s\n' "$PWD" "$*" >> "$STUB/calls"
-[ -f "$STUB/$cmd.out" ] && cat "$STUB/$cmd.out"
-exit "$(cat "$STUB/$cmd.rc" 2>/dev/null || echo 0)"
+n="$(grep -c "	$cmd " "$STUB/calls")"
+out="$STUB/$cmd.out"; [ -f "$out.$n" ] && out="$out.$n"
+rc="$STUB/$cmd.rc"; [ -f "$rc.$n" ] && rc="$rc.$n"
+[ -f "$out" ] && cat "$out"
+if [ -f "$STUB/$cmd.sleep" ]; then
+  trap 'echo "{\"@message\":\"Interrupt received\"}"; echo interrupted >> "$STUB/calls"; exit 0' INT
+  while :; do sleep 0.05; done
+fi
+exit "$(cat "$rc" 2>/dev/null || echo 0)"

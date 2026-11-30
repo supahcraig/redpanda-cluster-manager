@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     pending_grace_s: float = 180
     node_timeout_s: float = 900
     volume_timeout_s: float = 300
+    shutdown_grace_s: float = 840   # under the chart's terminationGracePeriodSeconds (900)
     poll_s: float = 5
 
     @property

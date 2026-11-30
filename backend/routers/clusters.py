@@ -37,8 +37,16 @@ async def list_clusters(db: AsyncSession = Depends(get_db)):
     return [view(c) for c in rows]
 
 
+def check_zone(defn):
+    """A named zone must be one this install places clusters in."""
+    zones = get_settings().zone_list
+    if defn.zones[0] != "any" and defn.zones[0] not in zones:
+        raise HTTPException(422, f"zone {defn.zones[0]} is not one of this install's zones: {', '.join(zones)}")
+
+
 @router.post("/clusters", status_code=201)
 async def create_cluster(defn: ClusterDefinition, db: AsyncSession = Depends(get_db)):
+    check_zone(defn)
     if (await db.execute(select(Cluster).where(Cluster.name == defn.name))).scalars().first():
         raise HTTPException(409, f"a cluster named {defn.name} already exists")
     used = set((await db.execute(select(Cluster.kafka_nodeport))).scalars().all())
@@ -64,6 +72,7 @@ async def update_cluster(cluster_id: int, defn: ClusterDefinition, db: AsyncSess
         raise HTTPException(409, f"{c.name} is {c.state}; a definition can only be edited while the cluster is down")
     if defn.name != c.name:
         raise HTTPException(422, "a cluster cannot be renamed; create a new one")
+    check_zone(defn)
     c.definition = defn.model_dump()
     await db.commit()
     return view(c)
@@ -75,15 +84,17 @@ async def delete_cluster(cluster_id: int, request: Request, db: AsyncSession = D
     c = await load(db, cluster_id)
     if c.state in BUSY_STATES:
         raise HTTPException(409, f"{c.name} is {c.state}; wait for that to finish")
-    has_history = (await db.execute(select(Operation.id).where(Operation.cluster_id == c.id))).first()
-    if c.state == "defined" and not has_history:
-        await db.delete(c)
-        await db.commit()
-        return Response(status_code=204)
-    if c.state == "defined":
-        op = await start(request, c, "delete")
-        await request.app.state.engine.wait(op.id)      # nothing is built: this only clears records
-        return Response(status_code=204)
+    # Under the engine's lock, so no operation can start on a row that is being removed.
+    async with request.app.state.engine.lock:
+        await db.refresh(c)
+        if c.state in BUSY_STATES:
+            raise HTTPException(409, f"{c.name} is {c.state}; wait for that to finish")
+        has_history = (await db.execute(select(Operation.id).where(Operation.cluster_id == c.id))).first()
+        if c.state == "defined" and not has_history:    # never built: there is nothing anywhere to remove
+            await db.delete(c)
+            await db.commit()
+            return Response(status_code=204)
+    # Anything that has ever been built goes through the delete operation, so a failure is recorded and shown.
     return JSONResponse(op_view(await start(request, c, "delete")), status_code=202)
 
 
@@ -155,12 +166,14 @@ async def live_status(request, c):
 async def cluster_status(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
     c = await load(db, cluster_id)
     status = await live_status(request, c)
+    # A zone is recorded from the moment a reservation may exist there, and cleared when it is released.
+    # The reservation bills whether or not its nodes ever came up, so it is reported with or without nodes.
     held = None
-    if status.nodes_ready and status.brokers_ready < status.brokers_total and c.state not in ("building", "changing"):
+    if c.state == "failed" and c.zone:
         last = (await db.execute(select(Operation).where(Operation.cluster_id == c.id)
                                  .order_by(Operation.id.desc()))).scalars().first()
         since = (last.finished_at or last.started_at) if last else c.updated_at
-        held = {"machines": status.nodes_ready, "since": since.isoformat()}
+        held = {"machines": status.brokers_total, "zone": c.zone, "since": since.isoformat()}
     return {**status.as_dict(), "held": held}
 
 

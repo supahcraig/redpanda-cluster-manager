@@ -138,7 +138,7 @@ export default function ClusterFormPage() {
 
           <div className="section-label mt-16">What each broker gets</div>
           <div className="derived-grid" data-testid="derived">
-            <div className="metric-card"><div className="metric-label">Redpanda cores</div><div className="metric-value">{form.cores || form.vcpus - 2} cores</div></div>
+            <div className="metric-card"><div className="metric-label">Redpanda cores</div><div className="metric-value">{form.cores || Math.max(1, form.vcpus - 2)} cores</div></div>
             <div className="metric-card"><div className="metric-label">Redpanda memory</div><div className="metric-value">{form.memory || form.vcpus * 3} Gi</div></div>
             <div className="metric-card"><div className="metric-label">Raw local NVMe</div><div className="metric-value">{raw.toLocaleString('en-US')} GB</div></div>
             <div className="metric-card"><div className="metric-label">Data volume</div><div className="metric-value">{Math.floor(raw * 0.98).toLocaleString('en-US')} Gi</div></div>
@@ -147,7 +147,7 @@ export default function ClusterFormPage() {
           <div className="form-row mt-16">
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="cores">Redpanda cores (optional)</label>
-              <input className="form-input" type="number" min="1" placeholder={`${form.vcpus - 2}`} {...field('cores')} />
+              <input className="form-input" type="number" min="1" placeholder={`${Math.max(1, form.vcpus - 2)}`} {...field('cores')} />
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="memory">Redpanda memory in Gi (optional)</label>

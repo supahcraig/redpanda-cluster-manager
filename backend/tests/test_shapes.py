@@ -16,6 +16,10 @@ def test_single_disk_is_allowed_on_small_sizes():
     assert derive("n2d-standard-8", 1).pvc_gi == 367
 
 
+def test_the_smallest_machine_still_gives_redpanda_a_core():
+    assert derive("n2d-standard-2", 1).cores == 1 and derive("n2d-standard-4", 1).cores == 2
+
+
 def test_rejects_other_families():
     for m in ("n2-standard-16", "n2d-highmem-16", "c4a-standard-16"):
         with pytest.raises(DefinitionError, match=m):

@@ -190,3 +190,36 @@ async def test_delete_removes_everything(sessions_ready):
     await rig.run("delete")
     assert await rig.cluster() is None and rig.tf.held == {} and "cm-t1" not in rig.kube.namespaces
     assert rig.tf.calls[-1][0] == "forget"
+
+
+# ---- found in the final review ----
+
+async def test_the_zone_is_recorded_before_terraform_runs(sessions_ready):
+    """A restart in the middle of apply must not let a retry move zone: the reservation may already exist."""
+    rig = await Rig(tf=FakeTerraform(stockout_zones={"us-central1-a"}), zones=["any"]).create()
+    seen = []
+    apply = rig.tf.apply
+
+    async def spy(cluster, variables, emit):
+        seen.append((variables["zone"], (await rig.cluster()).zone))
+        return await apply(cluster, variables, emit)
+    rig.tf.apply = spy
+    await rig.run("bring up")
+    assert seen == [("us-central1-a", "us-central1-a"), ("us-central1-b", "us-central1-b")]
+    assert (await rig.cluster()).zone == "us-central1-b"
+
+
+async def test_a_stockout_clears_the_recorded_zone(sessions_ready):
+    rig = await Rig(tf=FakeTerraform(stockout_zones={"us-central1-c"})).create()
+    await rig.run("bring up")
+    assert (await rig.cluster()).zone is None
+
+
+async def test_an_unexpected_error_in_apply_keeps_the_zone(sessions_ready):
+    rig = await Rig(zones=["any"]).create()
+
+    async def boom(cluster, variables, emit):
+        raise ValueError("not a terraform error")
+    rig.tf.apply = boom
+    op = await rig.run("bring up")
+    assert "not a terraform error" in op.error and (await rig.cluster()).zone == "us-central1-a"

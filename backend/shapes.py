@@ -25,7 +25,7 @@ class DefinitionError(ValueError):
 @dataclass(frozen=True)
 class Derived:
     vcpus: int
-    cores: int       # Redpanda cores: 2 vCPUs are left for the kubelet and daemonsets
+    cores: int       # Redpanda cores: 2 vCPUs are left for the kubelet and daemonsets, but never fewer than 1
     memory_gi: int   # Redpanda container memory: 3 Gi per vCPU
     raw_gb: int
     pvc_gi: int      # the striped volume less 2% for LVM metadata
@@ -60,4 +60,4 @@ def derive(machine_type, disks):
             f"allowed counts are {', '.join(map(str, counts))}"
         )
     raw = disks * GB_PER_DISK
-    return Derived(vcpus=vcpus, cores=vcpus - 2, memory_gi=3 * vcpus, raw_gb=raw, pvc_gi=math.floor(raw * 0.98))
+    return Derived(vcpus=vcpus, cores=max(1, vcpus - 2), memory_gi=3 * vcpus, raw_gb=raw, pvc_gi=math.floor(raw * 0.98))

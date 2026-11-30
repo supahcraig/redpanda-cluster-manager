@@ -53,7 +53,7 @@ class Ctx:
 class Engine:
     def __init__(self, kube, terraform, settings, flush_s=0.5):
         self.kube, self.terraform, self.settings, self.flush_s = kube, terraform, settings, flush_s
-        self._kinds, self._tasks, self._lock = {}, {}, asyncio.Lock()
+        self._kinds, self._tasks, self.lock = {}, {}, asyncio.Lock()
 
     def register(self, kind, build, running_state, done_state):
         """build(cluster) -> list[StepDef]. done_state None: the cluster row is removed on success."""
@@ -61,7 +61,7 @@ class Engine:
 
     async def start(self, cluster_id, kind):
         build, running_state, done_state = self._kinds[kind]
-        async with self._lock:
+        async with self.lock:
             async with database.SessionLocal() as db:
                 cluster = await db.get(Cluster, cluster_id)
                 await self._refuse_if_busy(db, cluster)
@@ -76,7 +76,7 @@ class Engine:
             return op
 
     async def retry(self, cluster_id):
-        async with self._lock:
+        async with self.lock:
             async with database.SessionLocal() as db:
                 cluster = await db.get(Cluster, cluster_id)
                 await self._refuse_if_busy(db, cluster)
@@ -90,7 +90,7 @@ class Engine:
                     if step.status != "done":
                         step.status = "pending"
                         step.output += "--- retry ---\n"
-                op.status, op.error, op.finished_at = "running", None, None
+                op.status, op.error, op.finished_at, op.started_at = "running", None, None, now()
                 cluster.state = running_state
                 await db.commit()
             self._launch(op.id, cluster_id, steps, done_state)

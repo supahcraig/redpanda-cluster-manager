@@ -20,9 +20,13 @@ resource "google_service_account" "nodes" {
   depends_on = [terraform_data.preflight]
 }
 
+# Logging and monitoring for the nodes, and pulling images (the control plane's among them)
+# from Artifact Registry in this project.
 resource "google_project_iam_member" "nodes" {
+  for_each = toset(["roles/container.defaultNodeServiceAccount", "roles/artifactregistry.reader"])
+
   project = var.project_id
-  role    = "roles/container.defaultNodeServiceAccount"
+  role    = each.value
   member  = "serviceAccount:${google_service_account.nodes.email}"
 }
 

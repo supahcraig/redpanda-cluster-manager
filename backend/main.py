@@ -32,6 +32,10 @@ async def lifespan(app: FastAPI):
     await database.init_db()
     await app.state.engine.recover()
     yield
+    # Stopping: let any running Terraform finish what it is doing, so no lock or half-made resource is left.
+    shutdown = getattr(app.state.engine.terraform, "shutdown", None)
+    if shutdown is not None:
+        await shutdown(grace_s=get_settings().shutdown_grace_s)
 
 
 def create_app():

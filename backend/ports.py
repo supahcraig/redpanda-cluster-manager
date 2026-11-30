@@ -1,5 +1,7 @@
 """Kafka NodePorts. A NodePort is open on every node of the host cluster, so each Redpanda cluster needs its own."""
-FIRST, LAST = 31100, 31999   # inside Kubernetes' default NodePort range, clear of the chart's own defaults
+# Inside Kubernetes' default NodePort range. The chart's default admin NodePort (31644) is in this range;
+# that is harmless because render.py keeps the external admin listener off.
+FIRST, LAST = 31100, 31999
 
 
 class NoPortsLeft(Exception):

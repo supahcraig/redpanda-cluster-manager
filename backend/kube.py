@@ -88,6 +88,23 @@ def scrape_targets(status):
     return ",".join(f"{b.pod_ip}:{ADMIN_PORT}" for b in status.brokers if b.pod_ip)
 
 
+MANAGED_BY = ("app.kubernetes.io/managed-by", "cluster-manager")
+
+
+class NotOurs(RuntimeError):
+    """A namespace with a cluster's name exists but this tool did not create it. It is never touched."""
+
+
+def check_namespace(ns):
+    """Raise unless the namespace (a plain dict) was made by this tool and is not on its way out."""
+    meta = ns["metadata"]
+    if meta.get("labels", {}).get(MANAGED_BY[0]) != MANAGED_BY[1]:
+        raise NotOurs(f"namespace {meta['name']} already exists and was not created by the cluster manager; "
+                      "it is left alone. Use another cluster name or remove that namespace yourself.")
+    if meta.get("deletionTimestamp"):
+        raise RuntimeError(f"namespace {meta['name']} is still being deleted; retry in a minute")
+
+
 async def _sync(func, *args, **kwargs):
     return await asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
 
@@ -112,7 +129,7 @@ class Kube:
 
     async def ensure_namespace(self, ns):
         body = {"metadata": {"name": ns, "labels": {
-            "app.kubernetes.io/managed-by": "cluster-manager",
+            MANAGED_BY[0]: MANAGED_BY[1],
             # The host-tuning init container in each broker pod is privileged.
             "pod-security.kubernetes.io/enforce": "privileged",
         }}}
@@ -121,6 +138,17 @@ class Kube:
         except self._client.ApiException as e:
             if e.status != 409:
                 raise
+            check_namespace(self._plain(await _sync(self.core.read_namespace, ns)))
+
+    async def _ours(self, ns):
+        """True if the namespace exists and this tool made it; False if it does not exist. Raises NotOurs otherwise."""
+        found = await self._ignore_missing(self.core.read_namespace, ns)
+        if found is None:
+            return False
+        meta = self._plain(found)["metadata"]
+        if meta.get("labels", {}).get(MANAGED_BY[0]) != MANAGED_BY[1]:
+            raise NotOurs(f"namespace {ns} was not created by the cluster manager; it is left alone")
+        return True
 
     async def get_redpanda(self, ns):
         return await self._ignore_missing(self.custom.get_namespaced_custom_object, namespace=ns, name=RESOURCE_NAME, **CRD)
@@ -134,12 +162,18 @@ class Kube:
             await _sync(self.custom.replace_namespaced_custom_object, namespace=ns, name=RESOURCE_NAME, body=body, **CRD)
 
     async def delete_redpanda(self, ns):
+        if not await self._ours(ns):
+            return
         await self._ignore_missing(self.custom.delete_namespaced_custom_object, namespace=ns, name=RESOURCE_NAME, **CRD)
 
     async def delete_pvcs(self, ns):
+        if not await self._ours(ns):
+            return
         await self._ignore_missing(self.core.delete_collection_namespaced_persistent_volume_claim, ns)
 
     async def delete_namespace(self, ns):
+        if not await self._ours(ns):
+            return
         await self._ignore_missing(self.core.delete_namespace, ns)
 
     async def _volumes(self, ns):

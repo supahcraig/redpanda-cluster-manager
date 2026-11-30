@@ -51,6 +51,9 @@ spec:
         checksum/settings: {{ .Values.settings | toJson | sha256sum }}
     spec:
       serviceAccountName: cluster-manager
+      # On shutdown the control plane interrupts any running Terraform and waits for it to finish the
+      # resource in hand, write its state and release its lock. A node pool can take several minutes.
+      terminationGracePeriodSeconds: 900
       securityContext:
         fsGroup: 1000
       containers:

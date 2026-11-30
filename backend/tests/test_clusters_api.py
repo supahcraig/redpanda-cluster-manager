@@ -68,7 +68,10 @@ async def test_delete_of_a_defined_cluster_with_history_removes_it(client):
     cid, _ = await up(client)
     r = await client.post(f"/api/clusters/{cid}/down")
     await client.app.state.engine.wait(r.json()["id"])
-    assert (await client.delete(f"/api/clusters/{cid}")).status_code == 204
+    r = await client.delete(f"/api/clusters/{cid}")
+    assert r.status_code == 202                      # an operation, so a failure is seen, not hidden behind a 204
+    await client.app.state.engine.wait(r.json()["id"])
+    assert (await client.get(f"/api/clusters/{cid}")).status_code == 404
     r = await client.post("/api/clusters", json=DEFN)            # the name and the port are free again
     assert r.status_code == 201 and r.json()["kafka_nodeport"] == 31100
 
@@ -84,7 +87,7 @@ async def test_meta_lists_allowed_disks_per_size(client):
     m = (await client.get("/api/meta")).json()
     assert m["allowed_disks"]["16"] == [1, 2, 4, 8, 16, 24] and m["allowed_disks"]["32"] == [2, 4, 8, 16, 24]
     assert m["machine_sizes"][:4] == [2, 4, 8, 16]
-    assert m["region"] == "us-central1" and m["zones"] == ["us-central1-a", "us-central1-b"]
+    assert m["region"] == "us-central1" and m["zones"] == ["us-central1-a", "us-central1-b", "us-central1-c"]
     assert m["redpanda_versions"] == ["v26.3.1"] and m["disk_gb"] == 375
 
 
@@ -154,7 +157,42 @@ async def test_status_reports_held_machines_for_a_failed_cluster(client):
     client.app.state.engine.kube.set_status("cm-t1", ClusterStatus(3, 1, 3, 0, []))
     await force_state(cid, "failed")
     st = (await client.get(f"/api/clusters/{cid}/status")).json()
-    assert st["held"]["machines"] == 3 and st["held"]["since"]
+    assert st["held"]["machines"] == 3 and st["held"]["since"] and st["held"]["zone"] == "us-central1-c"
+
+
+async def test_a_reservation_with_no_nodes_yet_is_still_reported_as_held(client):
+    """The reservation bills from creation, even if the node pool then failed to create."""
+    from kube import ClusterStatus
+    cid, _ = await up(client)
+    client.app.state.engine.kube.set_status("cm-t1", ClusterStatus(0, 0, 3, 0, []))
+    await force_state(cid, "failed")
+    st = (await client.get(f"/api/clusters/{cid}/status")).json()
+    assert st["held"]["machines"] == 3 and st["nodes_ready"] == 0
+
+
+async def test_a_failed_cluster_that_secured_nothing_holds_nothing(client):
+    cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
+    await force_state(cid, "failed")
+    assert (await client.get(f"/api/clusters/{cid}/status")).json()["held"] is None
+
+
+async def test_a_zone_outside_the_install_is_refused_at_definition_time(client):
+    r = await client.post("/api/clusters", json={**DEFN, "zones": ["us-central1-f"]})
+    assert r.status_code == 422 and "us-central1-f" in r.json()["detail"] and "us-central1-a" in r.json()["detail"]
+    assert (await client.post("/api/clusters", json={**DEFN, "zones": ["any"]})).status_code == 201
+
+
+async def test_retry_restarts_the_clock(client):
+    cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
+    engine = client.app.state.engine
+    engine.terraform.fail = "Error 403"
+    r = await client.post(f"/api/clusters/{cid}/up")
+    await engine.wait(r.json()["id"])
+    first = (await client.get(f"/api/operations/{r.json()['id']}")).json()["started_at"]
+    engine.terraform.fail = None
+    r2 = await client.post(f"/api/clusters/{cid}/retry")
+    await engine.wait(r2.json()["id"])
+    assert (await client.get(f"/api/operations/{r.json()['id']}")).json()["started_at"] > first
 
 
 async def test_resource_endpoint_returns_applied_yaml_and_versions(client):
@@ -177,8 +215,21 @@ async def test_down_then_delete(client):
     r = await client.post(f"/api/clusters/{cid}/down")
     await client.app.state.engine.wait(r.json()["id"])
     assert (await client.get(f"/api/clusters/{cid}")).json()["state"] == "defined"
-    assert (await client.delete(f"/api/clusters/{cid}")).status_code == 204
+    r = await client.delete(f"/api/clusters/{cid}")
+    await client.app.state.engine.wait(r.json()["id"])
     assert (await client.get(f"/api/clusters/{cid}")).status_code == 404
+
+
+async def test_the_immediate_delete_cannot_race_a_bring_up(client):
+    """Deleting a never-built cluster takes the engine's lock, so an operation cannot start on a row that is going."""
+    import asyncio
+    cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
+    engine = client.app.state.engine
+    async with engine.lock:
+        pending = asyncio.create_task(client.delete(f"/api/clusters/{cid}"))
+        await asyncio.sleep(0.05)
+        assert not pending.done()                    # waiting for the lock
+    assert (await pending).status_code == 204
 
 
 async def test_delete_of_a_running_cluster_tears_it_down_first(client):

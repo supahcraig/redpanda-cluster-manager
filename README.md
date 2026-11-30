@@ -14,6 +14,8 @@ The design is in `docs/design.md`. This is plan 1 of 2 (`docs/plans/foundations.
 - **Capacity is reserved first.** If a zone cannot supply the machines, the bring-up fails within seconds and nothing else is created. "Any zone" tries each zone in turn.
 - **A failure never gives capacity back by itself.** The cluster's page says what is held and for how long; a reservation bills from the moment it is created.
 
+- **A run that is cut off is repaired on the next one.** On shutdown the control plane lets Terraform finish the resource in hand. If the pod is killed outright, the next operation on that cluster releases the stale state lock and adopts any `cm-<name>` resource that was created but not recorded.
+
 What every cluster shares: the Kubernetes version, the operator version, the storage driver and the monitoring stack. Everything else is per cluster.
 
 ## Limits of this version
@@ -103,6 +105,7 @@ The OMB workers must be inside the cluster's **client ranges** (set in the defin
 Everything here was built and tested against stand-ins. The first real install is where these are settled; correct this list as they are.
 
 - **The control plane's IAM roles.** `terraform/install/iam.tf` grants `roles/container.clusterAdmin`, `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, the use of the node service account, and object access to the state bucket. Whether these are enough, and whether any is broader than needed, is unconfirmed. A missing permission shows as a failed "Reserve capacity and create nodes" step with the API's 403 message.
+- **Recovery after a hard kill**: releasing a stale state lock and adopting a half-created node pool are tested only against a stand-in for Terraform.
 - **Terraform inside the pod**: authentication through Workload Identity, the provider copy in the image, and state in the bucket.
 - **One operator managing several namespaces**, as Redpanda's documentation describes for cluster scope.
 - **A single local SSD** (disk count 1) with the striped storage class. `redpanda-gke` only ran 2 and 4.

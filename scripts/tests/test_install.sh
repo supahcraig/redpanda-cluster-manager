@@ -28,7 +28,7 @@ has "existing VPC: plans without error" "Plan:"
 hasnt "existing VPC: creates no network" "google_compute_network.own"
 for want in google_container_cluster.host google_container_node_pool.system google_compute_subnetwork.host \
             google_compute_router_nat.host google_storage_bucket.state google_service_account.control_plane \
-            google_service_account.nodes 'iam.workloadIdentityUser' 'NO_MINOR_OR_NODE_UPGRADES' 'p.svc.id.goog'; do
+            google_service_account.nodes 'roles/artifactregistry.reader' 'iam.workloadIdentityUser' 'NO_MINOR_OR_NODE_UPGRADES' 'p.svc.id.goog'; do
   has "existing VPC: plan has $want" "$want"
 done
 hasnt "the control plane is not a project owner or editor" 'roles/owner'
@@ -62,6 +62,7 @@ grep -q 'mountPath: /data' "$WORK/chart.yaml" && grep -q '^kind: PersistentVolum
 grep -q 'iam.gke.io/gcp-service-account: cm@p.iam.gserviceaccount.com' "$WORK/chart.yaml" && ok "chart: Workload Identity annotation" || bad "chart: no Workload Identity annotation"
 grep -q 'image: example.test/cluster-manager:0.1.0' "$WORK/chart.yaml" && ok "chart: uses the given image" || bad "chart: image not set"
 grep -q 'CM_REGION: "us-central1"' "$WORK/chart.yaml" && grep -q 'CM_PROJECT_ID: "123"' "$WORK/chart.yaml" && ok "chart: settings reach the pod" || bad "chart: settings missing"
+grep -q 'terminationGracePeriodSeconds: 900' "$WORK/chart.yaml" && ok "chart: Terraform gets time to finish before the pod stops" || bad "chart: no long termination grace period"
 grep -q 'type: Recreate' "$WORK/chart.yaml" && ok "chart: never two pods on one database" || bad "chart: strategy is not Recreate"
 if grep -E '^\s*-?\s*(apiGroups|resources|verbs):.*"\*"|^\s*- "\*"' "$WORK/chart.yaml" >/dev/null; then bad "chart: RBAC has a wildcard"; else ok "chart: no wildcard in RBAC"; fi
 grep -q 'redpandas' "$WORK/chart.yaml" && grep -q 'deletecollection' "$WORK/chart.yaml" && ok "chart: RBAC covers the Redpanda resource and claim cleanup" || bad "chart: RBAC is missing rules the backend needs"

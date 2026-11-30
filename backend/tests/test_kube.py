@@ -1,3 +1,5 @@
+import pytest
+
 from fakes import FakeKube
 from kube import ClusterStatus, scrape_targets, seed_brokers, summarise
 
@@ -94,3 +96,20 @@ async def test_fake_holds_resources_and_reports_set_status():
     s = await k.status("cm-t1", "t1", 3)
     assert s.brokers_ready == 3 and s.nodes_ready == 3 and len(s.brokers) == 3
     assert (await k.versions())["kubernetes_version"]
+
+
+# ---- found in the final review ----
+
+def test_a_namespace_the_tool_made_is_ours():
+    from kube import NotOurs, check_namespace
+    check_namespace({"metadata": {"name": "cm-t1", "labels": {"app.kubernetes.io/managed-by": "cluster-manager"}}})
+    for labels in ({}, {"app.kubernetes.io/managed-by": "helm"}):
+        with pytest.raises(NotOurs, match="cm-t1"):
+            check_namespace({"metadata": {"name": "cm-t1", "labels": labels}})
+
+
+def test_a_namespace_that_is_still_being_deleted_is_reported():
+    from kube import check_namespace
+    with pytest.raises(RuntimeError, match="still being deleted"):
+        check_namespace({"metadata": {"name": "cm-t1", "deletionTimestamp": "2026-11-30T10:00:00Z",
+                                      "labels": {"app.kubernetes.io/managed-by": "cluster-manager"}}})

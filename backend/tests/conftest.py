@@ -1,6 +1,6 @@
 import os
 
-os.environ.update(CM_REGION="us-central1", CM_ZONES="us-central1-a,us-central1-b", CM_FAKE="1")
+os.environ.update(CM_REGION="us-central1", CM_ZONES="us-central1-a,us-central1-b,us-central1-c", CM_FAKE="1")
 
 import httpx
 import pytest

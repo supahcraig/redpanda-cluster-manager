@@ -5,7 +5,7 @@ import time
 import render
 from engine import Engine, StepDef
 from schemas import ANY_ZONE
-from terraform_runner import Stockout, TerraformError
+from terraform_runner import Stockout
 
 
 def tf_variables(ctx, zone):
@@ -32,16 +32,16 @@ async def reserve_and_create(ctx):
     d, refused = ctx.definition, []
     for zone in candidate_zones(ctx):
         ctx.emit(f"{zone}: asking for {d.brokers} x {d.machine_type} with {d.disks} local SSD(s) each")
+        # Recorded before Terraform runs: if the run is cut off, or fails for any reason but a stockout,
+        # something may exist in this zone, and a retry must come back to it and never move.
+        await ctx.save_zone(zone)
         try:
             await ctx.terraform.apply(d.name, tf_variables(ctx, zone), ctx.emit)
-        except Stockout as e:
+        except Stockout as e:                 # the reservation was refused, so nothing exists in this zone
+            await ctx.save_zone(None)
             ctx.emit(f"{zone}: no capacity ({e})")
             refused.append(f"{zone}: no capacity ({e})")
             continue
-        except TerraformError:
-            await ctx.save_zone(zone)         # something may exist there now; a retry must use the same zone
-            raise
-        await ctx.save_zone(zone)
         ctx.emit(f"{zone}: capacity secured; the reservation bills from now")
         return
     if len(refused) == 1:

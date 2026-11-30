@@ -4,13 +4,16 @@
 # Nth call of that command (from 1) $STUB/<command>.out.N and .rc.N when they exist.
 # $STUB/<command>.sleep makes the command wait until interrupted (SIGINT ends it with exit 0).
 cmd="$1"
+# The trap is set before the call is recorded: a test interrupts as soon as it sees the record.
+if [ -f "$STUB/$cmd.sleep" ]; then
+  trap 'echo "{\"@message\":\"Interrupt received\"}"; echo interrupted >> "$STUB/calls"; exit 0' INT
+fi
 printf '%s\t%s\n' "$PWD" "$*" >> "$STUB/calls"
 n="$(grep -c "	$cmd " "$STUB/calls")"
 out="$STUB/$cmd.out"; [ -f "$out.$n" ] && out="$out.$n"
 rc="$STUB/$cmd.rc"; [ -f "$rc.$n" ] && rc="$rc.$n"
 [ -f "$out" ] && cat "$out"
 if [ -f "$STUB/$cmd.sleep" ]; then
-  trap 'echo "{\"@message\":\"Interrupt received\"}"; echo interrupted >> "$STUB/calls"; exit 0' INT
   while :; do sleep 0.05; done
 fi
 exit "$(cat "$rc" 2>/dev/null || echo 0)"

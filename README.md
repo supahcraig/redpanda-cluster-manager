@@ -59,6 +59,7 @@ zones      = ["us-central1-c", "us-central1-a", "us-central1-b", "us-central1-f"
 # Either an existing VPC (for example the OMB rig's, so its workers can reach the brokers)...
 vpc_id         = "projects/<project>/global/networks/<vpc>"
 reserved_cidrs = ["10.1.0.0/16", "10.68.0.0/14"]              # ranges already used in that VPC
+default_client_cidrs = ["10.1.0.0/16", "10.68.0.0/14"]        # who will connect: pre-fills each new cluster's client ranges
 # ...or a VPC of its own:
 # create_vpc = true
 ```
@@ -98,7 +99,7 @@ On the cluster's page, under Connection:
 - **Seed brokers** go in the OMB settings and driver file. TLS off, SASL off.
 - **Metrics scrape targets** go in the OMB Prometheus settings. They are broker pod IPs and change when a cluster is brought up again.
 
-The OMB workers must be inside the cluster's **client ranges** (set in the definition), or no firewall rule lets them in. Put the OMB workers in the cluster's zone to avoid cross-zone traffic charges; the zone is shown next to the cluster's name.
+The OMB workers must be inside the cluster's **client ranges** (set in the definition, pre-filled from `default_client_cidrs`), or no firewall rule lets them in. Sharing a VPC is not enough: GCP blocks traffic between the two clusters' nodes until a rule allows it. Put the OMB workers in the cluster's zone to avoid cross-zone traffic charges; the zone is shown next to the cluster's name.
 
 ## Not yet verified on a real cluster
 

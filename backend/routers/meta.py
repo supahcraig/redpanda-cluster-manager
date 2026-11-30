@@ -19,4 +19,5 @@ async def meta():
         "vpc_id": s.vpc_id,
         "host_cluster": s.host_cluster,
         "redpanda_versions": s.version_list,
+        "default_client_cidrs": s.default_client_cidr_list,
     }

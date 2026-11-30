@@ -34,6 +34,14 @@ export default function ClusterFormPage() {
     }).catch(e => setError(e.message))
   }, [id])
 
+  // A new cluster starts with the install's default client ranges.
+  const [prefilled, setPrefilled] = useState(false)
+  useEffect(() => {
+    if (id || prefilled || !meta) return
+    setPrefilled(true)
+    if (meta.default_client_cidrs?.length) setForm(f => (f.cidrs ? f : { ...f, cidrs: meta.default_client_cidrs.join(', ') }))
+  }, [id, meta, prefilled])
+
   const allowed = useMemo(() => meta?.allowed_disks?.[form.vcpus] || [], [meta, form.vcpus])
   const version = form.version || meta?.redpanda_versions?.[0] || ''
   const diskGb = meta?.disk_gb || 375
@@ -164,8 +172,15 @@ export default function ClusterFormPage() {
             <label className="form-label" htmlFor="cidrs">Client ranges</label>
             <input className="form-input" {...field('cidrs')} placeholder="10.1.0.0/16, 10.68.0.0/14" />
             <div className="form-hint">
-              CIDR ranges allowed to reach this cluster's Kafka port and broker metrics, comma-separated. With none, no firewall rule is made.
+              The address ranges of the machines that will connect to this cluster (for example an OMB rig's nodes and pods),
+              comma-separated. A firewall rule lets them reach its Kafka port and broker metrics.
             </div>
+            {form.cidrs.trim() === '' && (
+              <div className="alert alert-warning mt-8" style={{ marginBottom: 0 }}>
+                With no client ranges, no firewall rule is made and nothing outside the host cluster can connect to this
+                cluster, even from the same VPC.
+              </div>
+            )}
           </div>
         </div>
       </div>

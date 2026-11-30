@@ -7,6 +7,7 @@ export default function SettingsPage() {
   const rows = [
     ['Project', meta.project_id], ['Region', meta.region], ['Zones', (meta.zones || []).join(', ')],
     ['VPC', meta.vpc_id], ['Host Kubernetes cluster', meta.host_cluster],
+    ['Default client ranges', (meta.default_client_cidrs || []).join(', ') || 'None'],
     ['Redpanda versions offered', (meta.redpanda_versions || []).join(', ')],
   ]
   return (

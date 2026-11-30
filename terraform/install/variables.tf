@@ -63,6 +63,17 @@ variable "reserved_cidrs" {
   default     = []
 }
 
+variable "default_client_cidrs" {
+  description = "Ranges of the machines that will usually connect to the clusters (for example an OMB rig's node and pod ranges). They pre-fill each new cluster's client ranges; being in the same VPC is not enough without a firewall rule."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.default_client_cidrs : can(cidrhost(c, 0))])
+    error_message = "default_client_cidrs must be CIDR ranges."
+  }
+}
+
 variable "system_node_count" {
   type    = number
   default = 2

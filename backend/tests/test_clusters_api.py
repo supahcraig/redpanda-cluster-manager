@@ -89,6 +89,7 @@ async def test_meta_lists_allowed_disks_per_size(client):
     assert m["machine_sizes"][:4] == [2, 4, 8, 16]
     assert m["region"] == "us-central1" and m["zones"] == ["us-central1-a", "us-central1-b", "us-central1-c"]
     assert m["redpanda_versions"] == ["v26.3.1"] and m["disk_gb"] == 375
+    assert m["default_client_cidrs"] == ["10.1.0.0/16", "10.68.0.0/14"]
 
 
 # ---- operations through the API (CM_FAKE=1: stand-ins that come up at once) ----

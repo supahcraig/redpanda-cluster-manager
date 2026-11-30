@@ -9,6 +9,7 @@ import ClusterFormPage from './ClusterFormPage.jsx'
 vi.mock('../api.js')
 
 const META = {
+  default_client_cidrs: ['10.1.0.0/16', '10.68.0.0/14'],
   region: 'us-central1', zones: ['us-central1-a', 'us-central1-c'], disk_gb: 375, redpanda_versions: ['v26.3.1'],
   machine_sizes: [2, 4, 8, 16, 32], allowed_disks: { 2: [1, 2, 4, 8, 16, 24], 4: [1, 2, 4, 8, 16, 24],
     8: [1, 2, 4, 8, 16, 24], 16: [1, 2, 4, 8, 16, 24], 32: [2, 4, 8, 16, 24] },
@@ -77,7 +78,6 @@ test('submit posts the definition and opens the cluster', async () => {
   await userEvent.clear(screen.getByLabelText('Brokers'))
   await userEvent.type(screen.getByLabelText('Brokers'), '5')
   await userEvent.selectOptions(screen.getByLabelText('Zone'), 'us-central1-c')
-  await userEvent.type(screen.getByLabelText('Client ranges'), '10.1.0.0/16, 10.68.0.0/14')
   await userEvent.click(screen.getByRole('button', { name: 'Add cluster property' }))
   await userEvent.type(screen.getByLabelText('cluster property 1 name'), 'default_topic_replications')
   await userEvent.type(screen.getByLabelText('cluster property 1 value'), '1')
@@ -89,6 +89,15 @@ test('submit posts the definition and opens the cluster', async () => {
     cluster_properties: { default_topic_replications: 1 }, overrides: {}, cores: null, memory_gi: null,
   })
   expect(await screen.findByText('cluster page')).toBeInTheDocument()
+})
+
+test('a new cluster starts with the install\'s default client ranges, and says what an empty field means', async () => {
+  show()
+  const field = await screen.findByLabelText('Client ranges')
+  expect(field).toHaveValue('10.1.0.0/16, 10.68.0.0/14')
+  expect(screen.queryByText(/nothing outside the host cluster can connect/i)).toBeNull()
+  await userEvent.clear(field)
+  expect(screen.getByText(/nothing outside the host cluster can connect/i)).toBeInTheDocument()
 })
 
 test('raw overrides use dotted paths and typed values', async () => {

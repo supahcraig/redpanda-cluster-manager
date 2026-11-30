@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     node_service_account: str = ""
     grafana_url: str = "http://localhost:3000"   # reached by port-forward, as the OMB UI's is
     redpanda_versions: str = "v26.3.1"
+    default_client_cidrs: str = ""  # comma-separated; pre-fills a new cluster's client ranges
     chart_version: str = "26.3.1"   # the redpanda chart bundled with the pinned operator
     fake_delay_s: float = 0         # CM_FAKE only: how long the stand-in Terraform takes
     fake: bool = False              # CM_FAKE=1: no Terraform, no Kubernetes; for tests and local runs
@@ -32,6 +33,10 @@ class Settings(BaseSettings):
     @property
     def zone_list(self):
         return [z.strip() for z in self.zones.split(",") if z.strip()]
+
+    @property
+    def default_client_cidr_list(self):
+        return [c.strip() for c in self.default_client_cidrs.split(",") if c.strip()]
 
     @property
     def version_list(self):

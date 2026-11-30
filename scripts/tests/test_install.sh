@@ -34,6 +34,10 @@ done
 hasnt "the control plane is not a project owner or editor" 'roles/owner'
 hasnt "the control plane is not a project editor" 'roles/editor'
 
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'default_client_cidrs=["10.1.0.0/33"]')"
+has "refuses a default client range that is not a CIDR" "default_client_cidrs"
+grep -q 'CM_DEFAULT_CLIENT_CIDRS' terraform/platform/platform.tf && ok "platform: passes the default client ranges to the control plane" || bad "platform: default client ranges do not reach the control plane"
+
 out="$(plan -var create_vpc=true)"
 has "create_vpc: creates its own network" "google_compute_network.own[0]"
 

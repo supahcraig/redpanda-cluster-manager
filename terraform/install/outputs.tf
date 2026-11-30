@@ -10,6 +10,10 @@ output "zones" {
   value = var.zones
 }
 
+output "default_client_cidrs" {
+  value = var.default_client_cidrs
+}
+
 output "vpc_id" {
   value = local.vpc_id
 }

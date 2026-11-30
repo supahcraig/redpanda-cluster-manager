@@ -127,6 +127,7 @@ resource "helm_release" "cluster_manager" {
       CM_STATE_BUCKET          = local.install.state_bucket
       CM_NODE_SERVICE_ACCOUNT  = local.install.node_service_account
       CM_REDPANDA_VERSIONS     = join(",", var.redpanda_versions)
+      CM_DEFAULT_CLIENT_CIDRS  = join(",", local.install.default_client_cidrs)
       CM_CHART_VERSION         = var.operator_chart_version
     }
   })]

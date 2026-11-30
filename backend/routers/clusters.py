@@ -1,10 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import kube
 import ports
+import render
+from config import get_settings
 from database import get_db
-from models import Cluster
+from engine import Busy, NothingToRetry
+from models import BUSY_STATES, Cluster, Operation, Step
 from schemas import ClusterDefinition
 
 router = APIRouter()
@@ -64,11 +69,120 @@ async def update_cluster(cluster_id: int, defn: ClusterDefinition, db: AsyncSess
     return view(c)
 
 
-@router.delete("/clusters/{cluster_id}", status_code=204)
-async def delete_cluster(cluster_id: int, db: AsyncSession = Depends(get_db)):
+@router.delete("/clusters/{cluster_id}")
+async def delete_cluster(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """A cluster that is down and has never held anything goes at once; otherwise it is torn down first."""
+    c = await load(db, cluster_id)
+    if c.state in BUSY_STATES:
+        raise HTTPException(409, f"{c.name} is {c.state}; wait for that to finish")
+    has_history = (await db.execute(select(Operation.id).where(Operation.cluster_id == c.id))).first()
+    if c.state == "defined" and not has_history:
+        await db.delete(c)
+        await db.commit()
+        return Response(status_code=204)
+    if c.state == "defined":
+        op = await start(request, c, "delete")
+        await request.app.state.engine.wait(op.id)      # nothing is built: this only clears records
+        return Response(status_code=204)
+    return JSONResponse(op_view(await start(request, c, "delete")), status_code=202)
+
+
+async def start(request, cluster, kind):
+    try:
+        return await request.app.state.engine.start(cluster.id, kind)
+    except Busy as e:
+        raise HTTPException(409, f"{cluster.name} is busy: {e}") from None
+
+
+def op_view(op, steps=None):
+    out = {"id": op.id, "cluster_id": op.cluster_id, "kind": op.kind, "status": op.status, "error": op.error,
+           "started_at": op.started_at.isoformat(), "finished_at": op.finished_at.isoformat() if op.finished_at else None}
+    if steps is not None:
+        out["steps"] = [{"idx": s.idx, "name": s.name, "status": s.status, "output": s.output} for s in steps]
+    return out
+
+
+@router.post("/clusters/{cluster_id}/up", status_code=202)
+async def bring_up(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
     c = await load(db, cluster_id)
     if c.state != "defined":
-        raise HTTPException(409, f"{c.name} is {c.state}; bring it down first")
-    await db.delete(c)
-    await db.commit()
-    return Response(status_code=204)
+        raise HTTPException(409, f"{c.name} is {c.state}; only a cluster that is down can be brought up")
+    return op_view(await start(request, c, "bring up"))
+
+
+@router.post("/clusters/{cluster_id}/down", status_code=202)
+async def bring_down(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    c = await load(db, cluster_id)
+    if c.state in BUSY_STATES:
+        raise HTTPException(409, f"{c.name} is {c.state}; wait for that to finish")
+    return op_view(await start(request, c, "bring down"))
+
+
+@router.post("/clusters/{cluster_id}/retry", status_code=202)
+async def retry(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    c = await load(db, cluster_id)
+    try:
+        return op_view(await request.app.state.engine.retry(c.id))
+    except Busy as e:
+        raise HTTPException(409, f"{c.name} is busy: {e}") from None
+    except NothingToRetry as e:
+        raise HTTPException(409, str(e)) from None
+
+
+@router.get("/clusters/{cluster_id}/operations")
+async def list_operations(cluster_id: int, db: AsyncSession = Depends(get_db)):
+    await load(db, cluster_id)
+    ops = (await db.execute(select(Operation).where(Operation.cluster_id == cluster_id)
+                            .order_by(Operation.id.desc()))).scalars().all()
+    return [op_view(op) for op in ops]
+
+
+@router.get("/operations/{operation_id}")
+async def get_operation(operation_id: int, db: AsyncSession = Depends(get_db)):
+    op = await db.get(Operation, operation_id)
+    if op is None:
+        raise HTTPException(404, f"no operation with id {operation_id}")
+    steps = (await db.execute(select(Step).where(Step.operation_id == op.id).order_by(Step.idx))).scalars().all()
+    return op_view(op, steps)
+
+
+async def live_status(request, c):
+    defn = ClusterDefinition(**c.definition)
+    return await request.app.state.engine.kube.status(render.namespace(c.name), c.name, defn.brokers)
+
+
+@router.get("/clusters/{cluster_id}/status")
+async def cluster_status(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    c = await load(db, cluster_id)
+    status = await live_status(request, c)
+    held = None
+    if status.nodes_ready and status.brokers_ready < status.brokers_total and c.state not in ("building", "changing"):
+        last = (await db.execute(select(Operation).where(Operation.cluster_id == c.id)
+                                 .order_by(Operation.id.desc()))).scalars().first()
+        since = (last.finished_at or last.started_at) if last else c.updated_at
+        held = {"machines": status.nodes_ready, "since": since.isoformat()}
+    return {**status.as_dict(), "held": held}
+
+
+@router.get("/clusters/{cluster_id}/connection")
+async def connection(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    c = await load(db, cluster_id)
+    status = await live_status(request, c)
+    grafana = f"{get_settings().grafana_path}/?var-namespace={render.namespace(c.name)}"
+    return {"seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
+            "grafana_path": grafana, "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
+
+
+@router.get("/clusters/{cluster_id}/resource")
+async def resource(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """The Redpanda resource in use: as applied if the cluster is up, else as it would be applied."""
+    c = await load(db, cluster_id)
+    defn = ClusterDefinition(**c.definition)
+    rendered, ignored = render.redpanda_resource(defn, defn.derived(), c.kafka_nodeport)
+    k = request.app.state.engine.kube
+    applied = await k.get_redpanda(render.namespace(c.name))
+    if applied is not None:
+        applied = {key: value for key, value in applied.items() if key != "status"}
+        applied.get("metadata", {}).pop("managedFields", None)
+    return {"applied": applied is not None, "yaml": render.to_yaml(applied or rendered), "ignored_overrides": ignored,
+            "chart_version": get_settings().chart_version, "storage_class": render.STORAGE_CLASS, **(await k.versions())}

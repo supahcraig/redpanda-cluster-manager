@@ -17,12 +17,14 @@ class Settings(BaseSettings):
     redpanda_versions: str = "v26.3.1"
     chart_version: str = "26.3.1"   # the redpanda chart bundled with the pinned operator
     grafana_path: str = "/grafana"
+    fake_delay_s: float = 0         # CM_FAKE only: how long the stand-in Terraform takes
     fake: bool = False              # CM_FAKE=1: no Terraform, no Kubernetes; for tests and local runs
     module_dir: str = "/app/terraform/cluster"
     work_root: str = "/data/work"
     broker_timeout_s: float = 1800
     pending_grace_s: float = 180
     node_timeout_s: float = 900
+    volume_timeout_s: float = 300
     poll_s: float = 5
 
     @property

@@ -138,6 +138,20 @@ class Kube:
     async def delete_namespace(self, ns):
         await self._ignore_missing(self.core.delete_namespace, ns)
 
+    async def _volumes(self, ns):
+        volumes = await _sync(self.core.list_persistent_volume)
+        return [v.metadata.name for v in volumes.items if v.spec.claim_ref and v.spec.claim_ref.namespace == ns]
+
+    async def volumes_left(self, ns):
+        """PersistentVolumes that still belong to the namespace's claims."""
+        return len(await self._volumes(ns))
+
+    async def delete_volumes(self, ns):
+        """Remove leftover PersistentVolume objects. Their data lives on local SSDs and goes with the nodes."""
+        for name in await self._volumes(ns):
+            await self._ignore_missing(self.core.patch_persistent_volume, name, {"metadata": {"finalizers": None}})
+            await self._ignore_missing(self.core.delete_persistent_volume, name)
+
     async def status(self, ns, cluster, brokers_total):
         pods = await self._ignore_missing(self.core.list_namespaced_pod, ns, label_selector=BROKER_SELECTOR)
         pvcs = await self._ignore_missing(self.core.list_namespaced_persistent_volume_claim, ns)

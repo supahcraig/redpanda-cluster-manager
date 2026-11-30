@@ -1,16 +1,19 @@
 """Stand-ins for Terraform and Kubernetes: used by the tests, and by CM_FAKE=1 for local runs."""
+import asyncio
+
 from terraform_runner import Stockout, TerraformError
 
 
 class FakeTerraform:
-    def __init__(self, stockout_zones=(), fail=None):
-        self.stockout_zones, self.fail = set(stockout_zones), fail
+    def __init__(self, stockout_zones=(), fail=None, delay_s=0):
+        self.stockout_zones, self.fail, self.delay_s = set(stockout_zones), fail, delay_s
         self.calls, self.held = [], {}
 
     async def apply(self, cluster, variables, emit):
         self.calls.append(("apply", cluster, dict(variables)))
         zone = variables["zone"]
         emit(f"google_compute_reservation.brokers: Creating... [{zone}]")
+        await asyncio.sleep(self.delay_s)
         if zone in self.stockout_zones:
             raise Stockout(f"The zone '{zone}' does not have enough resources available to fulfill the request. "
                            "(ZONE_RESOURCE_POOL_EXHAUSTED)")
@@ -31,8 +34,10 @@ class FakeTerraform:
 
 
 class FakeKube:
-    def __init__(self):
+    def __init__(self, auto=False):
+        """auto: nodes are always ready and brokers are ready once a resource is applied (local runs)."""
         self.namespaces, self.resources, self.statuses, self.calls = set(), {}, {}, []
+        self.auto, self.volumes = auto, 0
 
     async def ensure_namespace(self, ns):
         self.calls.append(("ensure_namespace", ns))
@@ -48,9 +53,18 @@ class FakeKube:
     async def delete_redpanda(self, ns):
         self.calls.append(("delete_redpanda", ns))
         self.resources.pop(ns, None)
+        if self.auto:
+            self.statuses.pop(ns, None)
 
     async def delete_pvcs(self, ns):
         self.calls.append(("delete_pvcs", ns))
+
+    async def volumes_left(self, ns):
+        return self.volumes
+
+    async def delete_volumes(self, ns):
+        self.calls.append(("delete_volumes", ns))
+        self.volumes = 0
 
     async def delete_namespace(self, ns):
         self.calls.append(("delete_namespace", ns))
@@ -69,7 +83,17 @@ class FakeKube:
 
     async def status(self, ns, cluster, brokers_total):
         from kube import ClusterStatus
+        if self.auto and ns not in self.statuses:
+            if ns in self.resources:
+                self.ready(ns, cluster, brokers_total)
+            else:
+                return ClusterStatus(brokers_total if self.held(cluster) else 0, 0, brokers_total, 0, [])
         return self.statuses.get(ns) or ClusterStatus(0, 0, brokers_total, 0, [])
+
+    def held(self, cluster):
+        return bool(self.terraform and self.terraform.held.get(cluster))
+
+    terraform = None   # set for auto mode, so nodes exist only while Terraform holds them
 
     async def versions(self):
         return {"kubernetes_version": "v1.35.8-gke.fake", "operator_image": "redpanda-operator:v26.3.1"}

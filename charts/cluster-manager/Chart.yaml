@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cluster-manager
+description: Control plane for Redpanda test clusters in one host GKE cluster
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

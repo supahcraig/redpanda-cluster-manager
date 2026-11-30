@@ -13,5 +13,17 @@ terraform-test:
 frontend-test:
 	cd frontend && npx vitest run
 
-test: backend-test render-check terraform-test frontend-test
+install-test:
+	scripts/tests/test_install.sh
+
+test: backend-test render-check terraform-test frontend-test install-test
 	@echo "all offline checks passed"
+
+# IMAGE=<registry>/<name>:<tag>. GKE nodes are amd64.
+image:
+	@test -n "$(IMAGE)" || { echo "usage: make image IMAGE=<registry>/cluster-manager:<tag>" >&2; exit 1; }
+	docker build --platform linux/amd64 -t $(IMAGE) .
+
+# The whole UI against stand-ins for Terraform and Kubernetes. Touches no cloud and no cluster.
+local:
+	scripts/run-local.sh

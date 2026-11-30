@@ -14,9 +14,10 @@ class Settings(BaseSettings):
     host_cluster: str = ""
     host_cluster_location: str = ""
     state_bucket: str = ""
+    node_service_account: str = ""
+    grafana_url: str = "http://localhost:3000"   # reached by port-forward, as the OMB UI's is
     redpanda_versions: str = "v26.3.1"
     chart_version: str = "26.3.1"   # the redpanda chart bundled with the pinned operator
-    grafana_path: str = "/grafana"
     fake_delay_s: float = 0         # CM_FAKE only: how long the stand-in Terraform takes
     fake: bool = False              # CM_FAKE=1: no Terraform, no Kubernetes; for tests and local runs
     module_dir: str = "/app/terraform/cluster"

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Offline checks of the install: the host-cluster and platform Terraform, the
+# control plane's Helm chart, and that every version is pinned. No credentials,
+# no API calls, nothing applied.
+set -u
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
+failures=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; failures=$((failures + 1)); }
+
+for tree in install platform; do
+  terraform -chdir=terraform/$tree fmt -check >/dev/null 2>&1 && ok "$tree: fmt" || bad "$tree: terraform fmt -check"
+  mkdir -p "$WORK/$tree" && cp terraform/$tree/*.tf "$WORK/$tree/"
+  terraform -chdir="$WORK/$tree" init -backend=false -input=false >/dev/null 2>&1 || bad "$tree: terraform init"
+  terraform -chdir="$WORK/$tree" validate >/dev/null 2>&1 && ok "$tree: validate" || bad "$tree: terraform validate: $(terraform -chdir="$WORK/$tree" validate -no-color 2>&1 | head -8)"
+done
+
+# --- install: what it plans, and what it refuses ---
+BASE=(-var project_id=p -var region=us-central1 -var zone=us-central1-a -var 'zones=["us-central1-a","us-central1-c"]')
+plan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/install" plan -input=false -refresh=false -lock=false -no-color "${BASE[@]}" "$@" 2>&1; }
+has() { case "$out" in *"$2"*) ok "$1";; *) bad "$1 (wanted \"$2\"): $(echo "$out" | grep -E 'Error|Plan:' | head -4)";; esac; }
+hasnt() { case "$out" in *"$2"*) bad "$1 (found \"$2\")";; *) ok "$1";; esac; }
+
+out="$(plan -var vpc_id=projects/p/global/networks/existing)"
+has "existing VPC: plans without error" "Plan:"
+hasnt "existing VPC: creates no network" "google_compute_network.own"
+for want in google_container_cluster.host google_container_node_pool.system google_compute_subnetwork.host \
+            google_compute_router_nat.host google_storage_bucket.state google_service_account.control_plane \
+            google_service_account.nodes 'iam.workloadIdentityUser' 'NO_MINOR_OR_NODE_UPGRADES' 'p.svc.id.goog'; do
+  has "existing VPC: plan has $want" "$want"
+done
+hasnt "the control plane is not a project owner or editor" 'roles/owner'
+hasnt "the control plane is not a project editor" 'roles/editor'
+
+out="$(plan -var create_vpc=true)"
+has "create_vpc: creates its own network" "google_compute_network.own[0]"
+
+out="$(plan)"
+has "refuses neither a VPC nor create_vpc" "vpc_id"
+out="$(plan -var create_vpc=true -var vpc_id=projects/p/global/networks/existing)"
+has "refuses both a VPC and create_vpc" "not both"
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'reserved_cidrs=["10.3.4.0/24"]')"
+has "refuses a subnet that overlaps a reserved range" "overlaps 10.3.4.0/24"
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=["us-central1-a","us-east1-b"]')"
+has "refuses a zone outside the region" "us-east1-b"
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=[]')"
+has "refuses an empty zone list" "zones"
+
+# --- platform: the control plane image must be pinned ---
+grep -q 'latest' terraform/platform/variables.tf && ok "platform: has a check against latest" || bad "platform: no check against an unpinned image"
+
+# --- the chart ---
+helm lint charts/cluster-manager --set image=example.test/cluster-manager:0.1.0 >/dev/null 2>&1 && ok "chart: lint" || bad "chart: helm lint: $(helm lint charts/cluster-manager --set image=x:1 2>&1 | tail -5)"
+helm template cm charts/cluster-manager --namespace cluster-manager --set image=example.test/cluster-manager:0.1.0 \
+  --set gcpServiceAccount=cm@p.iam.gserviceaccount.com --set settings.CM_REGION=us-central1 --set settings.CM_PROJECT_ID=123 > "$WORK/chart.yaml" 2>"$WORK/chart.err" \
+  || bad "chart: helm template: $(cat "$WORK/chart.err")"
+count() { grep -c "$1" "$WORK/chart.yaml"; }
+[ "$(count '^kind: Deployment')" = 1 ] && ok "chart: one Deployment" || bad "chart: expected one Deployment"
+grep -q 'mountPath: /data' "$WORK/chart.yaml" && grep -q '^kind: PersistentVolumeClaim' "$WORK/chart.yaml" && ok "chart: /data is on a volume claim" || bad "chart: no volume claim mounted at /data"
+grep -q 'iam.gke.io/gcp-service-account: cm@p.iam.gserviceaccount.com' "$WORK/chart.yaml" && ok "chart: Workload Identity annotation" || bad "chart: no Workload Identity annotation"
+grep -q 'image: example.test/cluster-manager:0.1.0' "$WORK/chart.yaml" && ok "chart: uses the given image" || bad "chart: image not set"
+grep -q 'CM_REGION: "us-central1"' "$WORK/chart.yaml" && grep -q 'CM_PROJECT_ID: "123"' "$WORK/chart.yaml" && ok "chart: settings reach the pod" || bad "chart: settings missing"
+grep -q 'type: Recreate' "$WORK/chart.yaml" && ok "chart: never two pods on one database" || bad "chart: strategy is not Recreate"
+if grep -E '^\s*-?\s*(apiGroups|resources|verbs):.*"\*"|^\s*- "\*"' "$WORK/chart.yaml" >/dev/null; then bad "chart: RBAC has a wildcard"; else ok "chart: no wildcard in RBAC"; fi
+grep -q 'redpandas' "$WORK/chart.yaml" && grep -q 'deletecollection' "$WORK/chart.yaml" && ok "chart: RBAC covers the Redpanda resource and claim cleanup" || bad "chart: RBAC is missing rules the backend needs"
+out="$(helm template cm charts/cluster-manager 2>&1)"; has "chart: refuses to render without an image" "image"
+out="$(helm template cm charts/cluster-manager --set image=example.test/cm:latest 2>&1)"; has "chart: refuses the latest tag" "latest"
+out="$(helm template cm charts/cluster-manager --set image=example.test/cm 2>&1)"; has "chart: refuses an image with no tag" "tag"
+
+# --- everything pinned ---
+if grep -rn -E 'version\s*=\s*"(~>|>=|>|\^)' terraform/*/versions.tf | grep -v required_version; then bad "a provider version is not exact"; else ok "provider versions are exact"; fi
+if grep -rn -i -E ':latest|"latest"' Dockerfile charts terraform --include='*.tf' --include='*.yaml' --include=Dockerfile | grep -v -E 'validation|error_message|fail |hasSuffix|must not|not be|condition'; then bad "something uses latest"; else ok "nothing uses latest"; fi
+grep -E '^FROM ' Dockerfile | grep -v -E ':[0-9][^ ]*( |$)' | grep -q . && bad "a Dockerfile base image has no version tag" || ok "Dockerfile base images are tagged"
+grep -q 'TERRAFORM_VERSION=[0-9]' Dockerfile && grep -q 'SHA256SUMS' Dockerfile && ok "Dockerfile pins and verifies Terraform" || bad "Dockerfile does not pin and verify Terraform"
+
+[ "$failures" -eq 0 ] && echo "install: all checks passed" || { echo "install: $failures failed"; exit 1; }

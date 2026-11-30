@@ -11,7 +11,7 @@ from tests.conftest import DEFN
 
 FAST = dict(poll_s=0, broker_timeout_s=0.2, pending_grace_s=0, node_timeout_s=0.2, volume_timeout_s=0.1,
             zones="us-central1-a,us-central1-b,us-central1-c", project_id="p", region="us-central1",
-            vpc_id="vpc", host_cluster="host", host_cluster_location="us-central1-a")
+            vpc_id="vpc", host_cluster="host", host_cluster_location="us-central1-a", node_service_account="nodes@p")
 
 
 class Rig:
@@ -82,7 +82,7 @@ async def test_terraform_gets_the_definition(sessions_ready):
     _, cluster, variables = rig.tf.calls[0]
     assert cluster == "t1" and variables == {
         "project_id": "p", "region": "us-central1", "zone": "us-central1-c", "vpc_id": "vpc", "host_cluster": "host",
-        "host_cluster_location": "us-central1-a", "cluster_name": "t1", "machine_type": "n2d-standard-16",
+        "host_cluster_location": "us-central1-a", "node_service_account": "nodes@p", "cluster_name": "t1", "machine_type": "n2d-standard-16",
         "broker_count": 3, "local_ssd_count": 4, "kafka_nodeport": 31100, "client_cidrs": ["10.1.0.0/16"]}
 
 

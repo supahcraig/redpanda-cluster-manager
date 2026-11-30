@@ -163,7 +163,8 @@ export default function ClusterDetailPage() {
             ['Seed brokers', <CopyField key="s" name="seed brokers" value={connection.seed_brokers} />],
             ['Metrics scrape targets', <CopyField key="m" name="scrape targets" value={connection.scrape_targets} />],
             ['Security', 'Plaintext, no authentication'],
-            ['Grafana', <a key="g" href={connection.grafana_path} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>Grafana for this cluster ↗</a>],
+            ['Grafana', <a key="g" href={connection.grafana_path} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>Grafana ↗</a>],
+            ['Namespace', <CopyField key="n" name="namespace" value={connection.namespace} />],
           ]} />
         </Card>
       )}

@@ -132,7 +132,7 @@ async def test_connection_details_for_a_running_cluster(client):
     conn = (await client.get(f"/api/clusters/{cid}/connection")).json()
     assert conn["seed_brokers"] == "10.2.0.10:31100,10.2.0.11:31100,10.2.0.12:31100"
     assert conn["scrape_targets"] == "10.72.0.5:9644,10.72.1.5:9644,10.72.2.5:9644"
-    assert conn["grafana_path"].startswith("/grafana") and "cm-t1" in conn["grafana_path"]
+    assert conn["grafana_path"] == "http://localhost:3000" and conn["namespace"] == "cm-t1"
 
 
 async def test_connection_details_are_empty_for_a_cluster_that_is_down(client):

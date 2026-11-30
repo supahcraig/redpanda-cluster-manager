@@ -19,7 +19,7 @@ const STATUS = { nodes_ready: 2, brokers_ready: 1, brokers_total: 2, pvcs_pendin
   { pod: 'redpanda-1', ready: false, node: 'gke-cm-t1-b', node_ip: '10.2.0.9', pod_ip: '10.72.2.5', zone: 'us-central1-f' },
 ] }
 const CONNECTION = { seed_brokers: '10.2.0.8:31100,10.2.0.9:31100', scrape_targets: '10.72.1.5:9644,10.72.2.5:9644',
-  grafana_path: '/grafana/?var-namespace=cm-t1', kafka_nodeport: 31100, namespace: 'cm-t1' }
+  grafana_path: 'http://localhost:3000', kafka_nodeport: 31100, namespace: 'cm-t1' }
 const RESOURCE = { applied: true, yaml: 'kind: Redpanda\nmetadata:\n  namespace: cm-t1\n', ignored_overrides: [],
   chart_version: '26.3.1', storage_class: 'csi-driver-lvm-striped-xfs', kubernetes_version: 'v1.35.8-gke.1',
   operator_image: 'redpanda-operator:v26.3.1' }
@@ -116,7 +116,8 @@ test('connection details can be copied, and only show for a running cluster', as
   const conn = await waitFor(() => card('Connection'))
   await waitFor(() => expect(conn).toHaveTextContent('10.2.0.8:31100,10.2.0.9:31100'))
   expect(conn).toHaveTextContent('10.72.1.5:9644,10.72.2.5:9644')
-  expect(within(conn).getByRole('link', { name: /Grafana/ })).toHaveAttribute('href', '/grafana/?var-namespace=cm-t1')
+  expect(within(conn).getByRole('link', { name: /Grafana/ })).toHaveAttribute('href', 'http://localhost:3000')
+  expect(conn).toHaveTextContent('cm-t1')
   await userEvent.click(within(conn).getByRole('button', { name: 'Copy seed brokers' }))
   expect(writeText).toHaveBeenCalledWith('10.2.0.8:31100,10.2.0.9:31100')
 })

@@ -111,7 +111,11 @@ class Kube:
             return None
 
     async def ensure_namespace(self, ns):
-        body = {"metadata": {"name": ns, "labels": {"app.kubernetes.io/managed-by": "cluster-manager"}}}
+        body = {"metadata": {"name": ns, "labels": {
+            "app.kubernetes.io/managed-by": "cluster-manager",
+            # The host-tuning init container in each broker pod is privileged.
+            "pod-security.kubernetes.io/enforce": "privileged",
+        }}}
         try:
             await _sync(self.core.create_namespace, body)
         except self._client.ApiException as e:

@@ -168,7 +168,7 @@ async def cluster_status(cluster_id: int, request: Request, db: AsyncSession = D
 async def connection(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
     c = await load(db, cluster_id)
     status = await live_status(request, c)
-    grafana = f"{get_settings().grafana_path}/?var-namespace={render.namespace(c.name)}"
+    grafana = get_settings().grafana_url
     return {"seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
             "grafana_path": grafana, "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
 

@@ -26,6 +26,11 @@ variable "host_cluster_location" {
   type        = string
 }
 
+variable "node_service_account" {
+  description = "Email of the service account the nodes run as (the install's node account)."
+  type        = string
+}
+
 variable "cluster_name" {
   description = "The Redpanda cluster's name. Every resource here is named cm-<cluster_name>..."
   type        = string

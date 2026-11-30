@@ -74,6 +74,7 @@ resource "google_container_node_pool" "brokers" {
 
   node_config {
     machine_type    = var.machine_type
+    service_account = var.node_service_account
     tags            = [local.prefix]
     labels          = { "cluster-manager/cluster" = var.cluster_name }
     resource_labels = { "cluster-manager-cluster" = var.cluster_name }

@@ -1,0 +1,88 @@
+{{- if not .Values.image }}
+{{- fail "image is required: the control plane image with an exact tag or digest" }}
+{{- end }}
+{{- if hasSuffix ":latest" .Values.image }}
+{{- fail "image must not use the latest tag" }}
+{{- end }}
+{{- if not (regexMatch "(:[^:/]+|@sha256:[0-9a-f]{64})$" .Values.image) }}
+{{- fail "image must carry an exact tag or digest" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-manager
+  namespace: {{ .Release.Namespace }}
+data:
+  CM_DB_PATH: "/data/cluster_manager.db"
+  CM_WORK_ROOT: "/data/work"
+  {{- range $key, $value := .Values.settings }}
+  {{ $key }}: {{ $value | toString | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cluster-manager-data
+  namespace: {{ .Release.Namespace }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ .Values.storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-manager
+  namespace: {{ .Release.Namespace }}
+spec:
+  replicas: 1
+  # One pod, one SQLite file, one Terraform working directory per cluster.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cluster-manager
+  template:
+    metadata:
+      labels:
+        app: cluster-manager
+      annotations:
+        checksum/settings: {{ .Values.settings | toJson | sha256sum }}
+    spec:
+      serviceAccountName: cluster-manager
+      securityContext:
+        fsGroup: 1000
+      containers:
+        - name: cluster-manager
+          image: {{ .Values.image }}
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: cluster-manager
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /api/meta
+              port: 8000
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: cluster-manager-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cluster-manager
+  namespace: {{ .Release.Namespace }}
+spec:
+  selector:
+    app: cluster-manager
+  ports:
+    - port: 80
+      targetPort: 8000

@@ -1,0 +1,76 @@
+# Terraform state of every Redpanda cluster, one prefix each (clusters/<name>).
+resource "google_storage_bucket" "state" {
+  name                        = "${var.project_id}-${var.name}-tfstate"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  versioning {
+    enabled = true
+  }
+
+  depends_on = [terraform_data.preflight]
+}
+
+# Every node, of the system pool and of each Redpanda cluster's pool, runs as this account.
+resource "google_service_account" "nodes" {
+  account_id   = "${var.name}-nodes"
+  display_name = "Cluster manager: GKE nodes"
+
+  depends_on = [terraform_data.preflight]
+}
+
+resource "google_project_iam_member" "nodes" {
+  project = var.project_id
+  role    = "roles/container.defaultNodeServiceAccount"
+  member  = "serviceAccount:${google_service_account.nodes.email}"
+}
+
+# The control plane's identity. Its pod's Kubernetes service account
+# (cluster-manager/cluster-manager) is allowed to act as it.
+resource "google_service_account" "control_plane" {
+  account_id   = "${var.name}-control-plane"
+  display_name = "Cluster manager: control plane"
+
+  depends_on = [terraform_data.preflight]
+}
+
+resource "google_service_account_iam_member" "workload_identity" {
+  service_account_id = google_service_account.control_plane.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "serviceAccount:${var.project_id}.svc.id.goog[cluster-manager/cluster-manager]"
+
+  depends_on = [google_container_cluster.host]
+}
+
+# What the control plane's Terraform runs need. These are the narrowest
+# predefined roles believed to cover them; README.md says which the owner's
+# first run confirmed.
+locals {
+  control_plane_roles = [
+    "roles/container.clusterAdmin",   # node pools of the host cluster
+    "roles/compute.instanceAdmin.v1", # capacity reservations
+    "roles/compute.securityAdmin",    # firewall rules
+  ]
+}
+
+resource "google_project_iam_member" "control_plane" {
+  for_each = toset(local.control_plane_roles)
+
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+# A node pool names the node service account, so the control plane must be allowed to use that one account.
+resource "google_service_account_iam_member" "use_node_account" {
+  service_account_id = google_service_account.nodes.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_storage_bucket_iam_member" "state" {
+  bucket = google_storage_bucket.state.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.control_plane.email}"
+}

@@ -15,7 +15,7 @@ terraform -chdir="$WORK" init -input=false >/dev/null 2>&1 || bad "terraform ini
 terraform -chdir="$WORK" validate >/dev/null 2>&1 && ok "validate" || bad "terraform validate"
 
 GOOD=(-var project_id=p -var region=us-central1 -var zone=us-central1-c -var vpc_id=projects/p/global/networks/v
-      -var host_cluster=host -var host_cluster_location=us-central1-a -var cluster_name=t1
+      -var host_cluster=host -var host_cluster_location=us-central1-a -var cluster_name=t1 -var node_service_account=nodes@p.iam.gserviceaccount.com
       -var machine_type=n2d-standard-16 -var broker_count=3 -var local_ssd_count=4 -var kafka_nodeport=31100
       -var 'client_cidrs=["10.1.0.0/16"]')
 plan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK" plan -input=false -refresh=false -lock=false -no-color "${GOOD[@]}" "$@" 2>&1; }

@@ -13,6 +13,7 @@ def tf_variables(ctx, zone):
     return {
         "project_id": s.project_id, "region": s.region, "zone": zone, "vpc_id": s.vpc_id,
         "host_cluster": s.host_cluster, "host_cluster_location": s.host_cluster_location,
+        "node_service_account": s.node_service_account,
         "cluster_name": d.name, "machine_type": d.machine_type, "broker_count": d.brokers,
         "local_ssd_count": d.disks, "kafka_nodeport": ctx.nodeport, "client_cidrs": d.client_cidrs,
     }

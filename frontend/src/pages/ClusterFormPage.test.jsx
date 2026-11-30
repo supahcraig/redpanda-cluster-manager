@@ -1,0 +1,143 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { vi } from 'vitest'
+import * as api from '../api.js'
+import { MetaProvider } from '../context/MetaContext.jsx'
+import ClusterFormPage from './ClusterFormPage.jsx'
+
+vi.mock('../api.js')
+
+const META = {
+  region: 'us-central1', zones: ['us-central1-a', 'us-central1-c'], disk_gb: 375, redpanda_versions: ['v26.3.1'],
+  machine_sizes: [2, 4, 8, 16, 32], allowed_disks: { 2: [1, 2, 4, 8, 16, 24], 4: [1, 2, 4, 8, 16, 24],
+    8: [1, 2, 4, 8, 16, 24], 16: [1, 2, 4, 8, 16, 24], 32: [2, 4, 8, 16, 24] },
+}
+
+function show(path = '/clusters/new') {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <MetaProvider>
+        <Routes>
+          <Route path="/clusters/new" element={<ClusterFormPage />} />
+          <Route path="/clusters/:id/edit" element={<ClusterFormPage />} />
+          <Route path="/clusters/:id" element={<div>cluster page</div>} />
+        </Routes>
+      </MetaProvider>
+    </MemoryRouter>,
+  )
+}
+
+const options = (label) => within(screen.getByLabelText(label)).getAllByRole('option').map(o => o.textContent)
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  api.getMeta.mockResolvedValue(META)
+})
+
+test('the disk choices follow the machine size', async () => {
+  show()
+  await userEvent.selectOptions(await screen.findByLabelText('Machine type'), 'n2d-standard-16')
+  expect(options('Local NVMe disks per broker').map(t => t.split(' ')[0])).toEqual(['1', '2', '4', '8', '16', '24'])
+  await userEvent.selectOptions(screen.getByLabelText('Machine type'), 'n2d-standard-32')
+  expect(options('Local NVMe disks per broker').map(t => t.split(' ')[0])).toEqual(['2', '4', '8', '16', '24'])
+})
+
+test('a disk count the new size does not offer is replaced', async () => {
+  show()
+  await userEvent.selectOptions(await screen.findByLabelText('Machine type'), 'n2d-standard-16')
+  await userEvent.selectOptions(screen.getByLabelText('Local NVMe disks per broker'), '1')
+  await userEvent.selectOptions(screen.getByLabelText('Machine type'), 'n2d-standard-32')
+  expect(screen.getByLabelText('Local NVMe disks per broker')).toHaveValue('2')
+})
+
+test('derived values follow the choices', async () => {
+  show()
+  await userEvent.selectOptions(await screen.findByLabelText('Machine type'), 'n2d-standard-16')
+  await userEvent.selectOptions(screen.getByLabelText('Local NVMe disks per broker'), '4')
+  const derived = screen.getByTestId('derived')
+  expect(derived).toHaveTextContent('14 cores')
+  expect(derived).toHaveTextContent('48 Gi')
+  expect(derived).toHaveTextContent('1,500 GB')
+  expect(derived).toHaveTextContent('1,470 Gi')
+})
+
+test('zone offers every zone and any zone, and says the region', async () => {
+  show()
+  await screen.findByLabelText('Zone')
+  expect(options('Zone')).toEqual(['Any zone in us-central1', 'us-central1-a', 'us-central1-c'])
+})
+
+test('submit posts the definition and opens the cluster', async () => {
+  api.createCluster.mockResolvedValue({ id: 7 })
+  show()
+  await userEvent.type(await screen.findByLabelText('Name'), 't1')
+  await userEvent.selectOptions(screen.getByLabelText('Machine type'), 'n2d-standard-8')
+  await userEvent.selectOptions(screen.getByLabelText('Local NVMe disks per broker'), '2')
+  await userEvent.clear(screen.getByLabelText('Brokers'))
+  await userEvent.type(screen.getByLabelText('Brokers'), '5')
+  await userEvent.selectOptions(screen.getByLabelText('Zone'), 'us-central1-c')
+  await userEvent.type(screen.getByLabelText('Client ranges'), '10.1.0.0/16, 10.68.0.0/14')
+  await userEvent.click(screen.getByRole('button', { name: 'Add cluster property' }))
+  await userEvent.type(screen.getByLabelText('cluster property 1 name'), 'default_topic_replications')
+  await userEvent.type(screen.getByLabelText('cluster property 1 value'), '1')
+  await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+  await waitFor(() => expect(api.createCluster).toHaveBeenCalled())
+  expect(api.createCluster.mock.calls[0][0]).toEqual({
+    name: 't1', machine_type: 'n2d-standard-8', brokers: 5, disks: 2, storage_type: 'local-nvme',
+    zones: ['us-central1-c'], redpanda_version: 'v26.3.1', client_cidrs: ['10.1.0.0/16', '10.68.0.0/14'],
+    cluster_properties: { default_topic_replications: 1 }, overrides: {}, cores: null, memory_gi: null,
+  })
+  expect(await screen.findByText('cluster page')).toBeInTheDocument()
+})
+
+test('raw overrides use dotted paths and typed values', async () => {
+  api.createCluster.mockResolvedValue({ id: 7 })
+  show()
+  await userEvent.type(await screen.findByLabelText('Name'), 't1')
+  await userEvent.click(screen.getByRole('button', { name: 'Add raw override' }))
+  await userEvent.type(screen.getByLabelText('raw override 1 name'), 'config.node.developer_mode')
+  await userEvent.type(screen.getByLabelText('raw override 1 value'), 'true')
+  await userEvent.click(screen.getByRole('button', { name: 'Add raw override' }))
+  await userEvent.type(screen.getByLabelText('raw override 2 name'), 'logging.logLevel')
+  await userEvent.type(screen.getByLabelText('raw override 2 value'), 'debug')
+  await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+  await waitFor(() => expect(api.createCluster).toHaveBeenCalled())
+  expect(api.createCluster.mock.calls[0][0].overrides).toEqual(
+    { config: { node: { developer_mode: true } }, logging: { logLevel: 'debug' } })
+})
+
+test('an error from the API is shown and the form stays', async () => {
+  api.createCluster.mockRejectedValue(new Error('a cluster named t1 already exists'))
+  show()
+  await userEvent.type(await screen.findByLabelText('Name'), 't1')
+  await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+  expect(await screen.findByText(/already exists/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Name')).toHaveValue('t1')
+})
+
+test('editing loads the definition, locks the name and saves with PUT', async () => {
+  api.getCluster.mockResolvedValue({ id: 3, name: 't1', state: 'defined', definition: {
+    name: 't1', machine_type: 'n2d-standard-16', brokers: 9, disks: 4, storage_type: 'local-nvme', zones: ['any'],
+    redpanda_version: 'v26.3.1', client_cidrs: ['10.1.0.0/16'], cluster_properties: { default_topic_replications: 1 },
+    overrides: { logging: { logLevel: 'debug' } }, cores: null, memory_gi: null } })
+  api.updateCluster.mockResolvedValue({ id: 3 })
+  show('/clusters/3/edit')
+  expect(await screen.findByLabelText('Name')).toBeDisabled()
+  expect(screen.getByLabelText('Brokers')).toHaveValue(9)
+  expect(screen.getByLabelText('Zone')).toHaveValue('any')
+  expect(screen.getByLabelText('cluster property 1 name')).toHaveValue('default_topic_replications')
+  expect(screen.getByLabelText('raw override 1 name')).toHaveValue('logging.logLevel')
+  await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
+  await waitFor(() => expect(api.updateCluster).toHaveBeenCalled())
+  expect(api.updateCluster.mock.calls[0][0]).toBe('3')
+  expect(api.updateCluster.mock.calls[0][1].overrides).toEqual({ logging: { logLevel: 'debug' } })
+})
+
+test('only the submit button submits', async () => {
+  show()
+  await screen.findByLabelText('Name')
+  for (const b of screen.getAllByRole('button')) {
+    expect(b).toHaveAttribute('type', b.textContent === 'Save definition' ? 'submit' : 'button')
+  }
+})

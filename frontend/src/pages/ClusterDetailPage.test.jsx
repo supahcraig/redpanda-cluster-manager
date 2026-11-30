@@ -1,0 +1,203 @@
+import { render, screen, waitFor, within, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { vi } from 'vitest'
+import * as api from '../api.js'
+import { MetaProvider } from '../context/MetaContext.jsx'
+import ClusterDetailPage from './ClusterDetailPage.jsx'
+
+vi.mock('../api.js')
+
+const cluster = (over = {}) => ({
+  id: 1, name: 't1', state: 'running', kafka_nodeport: 31100, zone: 'us-central1-c',
+  definition: { name: 't1', machine_type: 'n2d-standard-16', brokers: 2, disks: 4, storage_type: 'local-nvme',
+    zones: ['any'], redpanda_version: 'v26.3.1', client_cidrs: ['10.1.0.0/16'], cluster_properties: {}, overrides: {} },
+  derived: { vcpus: 16, cores: 14, memory_gi: 48, raw_gb: 1500, pvc_gi: 1470 }, ...over,
+})
+const STATUS = { nodes_ready: 2, brokers_ready: 1, brokers_total: 2, pvcs_pending: 0, held: null, brokers: [
+  { pod: 'redpanda-0', ready: true, node: 'gke-cm-t1-a', node_ip: '10.2.0.8', pod_ip: '10.72.1.5', zone: 'us-central1-c' },
+  { pod: 'redpanda-1', ready: false, node: 'gke-cm-t1-b', node_ip: '10.2.0.9', pod_ip: '10.72.2.5', zone: 'us-central1-f' },
+] }
+const CONNECTION = { seed_brokers: '10.2.0.8:31100,10.2.0.9:31100', scrape_targets: '10.72.1.5:9644,10.72.2.5:9644',
+  grafana_path: '/grafana/?var-namespace=cm-t1', kafka_nodeport: 31100, namespace: 'cm-t1' }
+const RESOURCE = { applied: true, yaml: 'kind: Redpanda\nmetadata:\n  namespace: cm-t1\n', ignored_overrides: [],
+  chart_version: '26.3.1', storage_class: 'csi-driver-lvm-striped-xfs', kubernetes_version: 'v1.35.8-gke.1',
+  operator_image: 'redpanda-operator:v26.3.1' }
+const OP = { id: 5, kind: 'bring up', status: 'done', error: null, started_at: '2026-11-30T10:00:00', finished_at: '2026-11-30T10:06:00',
+  steps: [{ idx: 0, name: 'Reserve capacity and create nodes', status: 'done', output: 'us-central1-c: capacity secured\n' },
+    { idx: 1, name: 'Wait for brokers', status: 'done', output: '2 of 2 brokers ready\n' }] }
+
+function mock(c = cluster(), { status = STATUS, ops = [OP], op = OP, resource = RESOURCE } = {}) {
+  api.getMeta.mockResolvedValue({ region: 'us-central1' })
+  api.getCluster.mockResolvedValue(c)
+  api.getStatus.mockResolvedValue(status)
+  api.getConnection.mockResolvedValue(CONNECTION)
+  api.getResource.mockResolvedValue(resource)
+  api.listOperations.mockResolvedValue(ops)
+  api.getOperation.mockResolvedValue(op)
+}
+
+function show() {
+  return render(
+    <MemoryRouter initialEntries={['/clusters/1']}>
+      <MetaProvider>
+        <Routes>
+          <Route path="/clusters/:id" element={<ClusterDetailPage />} />
+          <Route path="/" element={<div>cluster list</div>} />
+        </Routes>
+      </MetaProvider>
+    </MemoryRouter>,
+  )
+}
+
+const card = (title) => screen.getByRole('heading', { name: title }).closest('.card')
+
+beforeEach(() => { vi.resetAllMocks() })
+
+test('the name, state, region and secured zone are at the top', async () => {
+  mock()
+  show()
+  const head = (await screen.findByRole('heading', { name: 't1' })).closest('.page-header')
+  expect(within(head).getByText('Running')).toBeInTheDocument()
+  expect(within(head).getByTestId('zone')).toHaveTextContent('us-central1-c')
+  expect(within(head).getByTestId('cluster-region')).toHaveTextContent('us-central1')
+})
+
+test('definition and storage are shown', async () => {
+  mock()
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  const defn = card('Definition')
+  expect(defn).toHaveTextContent('n2d-standard-16')
+  expect(defn).toHaveTextContent('4 x 375 GB (1,500 GB)')
+  expect(defn).toHaveTextContent('v26.3.1')
+  expect(defn).toHaveTextContent('Any zone, secured in us-central1-c')
+  const storage = await waitFor(() => card('Storage'))
+  await waitFor(() => expect(storage).toHaveTextContent('csi-driver-lvm-striped-xfs'))
+  expect(storage).toHaveTextContent('1,470 Gi')
+  expect(storage).toHaveTextContent('4 disks striped into one XFS volume')
+})
+
+test('the configuration in use shows versions and the applied resource', async () => {
+  mock()
+  show()
+  const conf = await waitFor(() => card('Configuration in use'))
+  await waitFor(() => expect(conf).toHaveTextContent('redpanda-operator:v26.3.1'))
+  expect(conf).toHaveTextContent('26.3.1')
+  expect(conf).toHaveTextContent('v1.35.8-gke.1')
+  expect(conf).toHaveTextContent('namespace: cm-t1')
+  expect(conf).toHaveTextContent('As applied')
+  expect(within(conf).getByRole('button', { name: /Copy/ })).toBeInTheDocument()
+})
+
+test('ignored overrides are listed, and a cluster that is down shows a preview', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { resource: { ...RESOURCE, applied: false, ignored_overrides: ['tls.enabled'] } })
+  show()
+  const conf = await waitFor(() => card('Configuration in use'))
+  await waitFor(() => expect(conf).toHaveTextContent('tls.enabled'))
+  expect(conf).toHaveTextContent('Not applied yet')
+})
+
+test('each broker shows its node and that node\'s zone', async () => {
+  mock()
+  show()
+  const row = (await screen.findByText('redpanda-1')).closest('tr')
+  expect(within(row).getByText('gke-cm-t1-b')).toBeInTheDocument()
+  expect(within(row).getByText('us-central1-f')).toBeInTheDocument()
+  expect(within(row).getByText('Not ready')).toBeInTheDocument()
+  expect(card('Brokers')).toHaveTextContent('1 of 2 ready')
+})
+
+test('connection details can be copied, and only show for a running cluster', async () => {
+  mock()
+  const writeText = vi.fn().mockResolvedValue()
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  show()
+  const conn = await waitFor(() => card('Connection'))
+  await waitFor(() => expect(conn).toHaveTextContent('10.2.0.8:31100,10.2.0.9:31100'))
+  expect(conn).toHaveTextContent('10.72.1.5:9644,10.72.2.5:9644')
+  expect(within(conn).getByRole('link', { name: /Grafana/ })).toHaveAttribute('href', '/grafana/?var-namespace=cm-t1')
+  await userEvent.click(within(conn).getByRole('button', { name: 'Copy seed brokers' }))
+  expect(writeText).toHaveBeenCalledWith('10.2.0.8:31100,10.2.0.9:31100')
+})
+
+test('a cluster that is down has no connection section', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(screen.queryByRole('heading', { name: 'Connection' })).toBeNull()
+  expect(screen.getByTestId('zone')).toHaveTextContent('Any zone (chosen at bring-up)')
+})
+
+test('actions depend on the state', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(screen.getByRole('button', { name: 'Bring up' })).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Edit' })).toHaveAttribute('href', '/clusters/1/edit')
+  expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Bring down' })).toBeNull()
+})
+
+test('a failed cluster shows the error, what it holds, and offers retry', async () => {
+  const failed = { ...OP, status: 'failed', error: 'Wait for brokers: 0 of 2 brokers ready after 1800 s',
+    steps: [OP.steps[0], { ...OP.steps[1], status: 'failed', output: 'FAILED: 0 of 2 brokers ready\n' }] }
+  mock(cluster({ state: 'failed' }), { ops: [failed], op: failed,
+    status: { ...STATUS, held: { machines: 2, since: new Date(Date.now() - 5 * 60000).toISOString() } } })
+  api.retry.mockResolvedValue({ id: 5 })
+  show()
+  // at the top of the page and again in the operation log
+  expect((await screen.findAllByText(/0 of 2 brokers ready after 1800 s/)).length).toBe(2)
+  expect(await screen.findByText(/Holding 2 machines for 5 min/)).toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(api.retry).toHaveBeenCalledWith('1')
+})
+
+test('bring down and delete ask first and say the data is lost', async () => {
+  mock()
+  api.bringDown.mockResolvedValue({ id: 6 })
+  api.deleteCluster.mockResolvedValue(null)
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  show()
+  await userEvent.click(await screen.findByRole('button', { name: 'Bring down' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/local NVMe.*lost/i)
+  expect(api.bringDown).not.toHaveBeenCalled()
+  confirm.mockReturnValue(true)
+  await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  expect(confirm.mock.calls[1][0]).toMatch(/local NVMe.*lost/i)
+  expect(api.deleteCluster).toHaveBeenCalledWith('1')
+})
+
+test('deleting a cluster that is gone returns to the list', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  api.deleteCluster.mockResolvedValue(null)
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  show()
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+  expect(await screen.findByText('cluster list')).toBeInTheDocument()
+})
+
+test('the operation log shows each step with its status and output', async () => {
+  mock()
+  show()
+  const log = await waitFor(() => card('Operations'))
+  await waitFor(() => expect(log).toHaveTextContent('us-central1-c: capacity secured'))
+  expect(log).toHaveTextContent('bring up')
+  expect(log).toHaveTextContent('Reserve capacity and create nodes')
+  expect(log).toHaveTextContent('6 min')
+})
+
+test('it polls every 2 seconds while an operation runs', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const running = { ...OP, status: 'running', finished_at: null }
+  mock(cluster({ state: 'building' }), { ops: [running], op: running })
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  await act(async () => { vi.advanceTimersByTime(100) })          // let the first loads settle
+  const before = api.getOperation.mock.calls.length
+  await act(async () => { vi.advanceTimersByTime(1700) })
+  expect(api.getOperation.mock.calls.length).toBe(before)          // not yet
+  await act(async () => { vi.advanceTimersByTime(400) })
+  await waitFor(() => expect(api.getOperation.mock.calls.length).toBe(before + 1))
+  vi.useRealTimers()
+})

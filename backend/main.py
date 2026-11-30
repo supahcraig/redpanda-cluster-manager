@@ -39,7 +39,26 @@ def create_app():
     app.state.engine = make_engine(get_settings())
     app.include_router(clusters.router, prefix="/api", tags=["clusters"])
     app.include_router(meta.router, prefix="/api", tags=["meta"])
+    if os.path.isdir(STATIC_DIR):
+        mount_frontend(app)
     return app
+
+
+def mount_frontend(app):
+    """Serve the built React app; any path that is not a file or the API is a client-side route."""
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    assets = os.path.join(STATIC_DIR, "assets")
+    if os.path.isdir(assets):
+        app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str):
+        if path.startswith("api/"):
+            from fastapi import HTTPException
+            raise HTTPException(404, "not found")
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 
 app = create_app()

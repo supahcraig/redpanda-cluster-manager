@@ -136,7 +136,7 @@ export default function ClusterFormPage() {
             </div>
           </div>
 
-          <div className="section-label">What each broker gets</div>
+          <div className="section-label mt-16">What each broker gets</div>
           <div className="derived-grid" data-testid="derived">
             <div className="metric-card"><div className="metric-label">Redpanda cores</div><div className="metric-value">{form.cores || form.vcpus - 2} cores</div></div>
             <div className="metric-card"><div className="metric-label">Redpanda memory</div><div className="metric-value">{form.memory || form.vcpus * 3} Gi</div></div>
@@ -153,7 +153,6 @@ export default function ClusterFormPage() {
               <label className="form-label" htmlFor="memory">Redpanda memory in Gi (optional)</label>
               <input className="form-input" type="number" min="1" placeholder={`${form.vcpus * 3}`} {...field('memory')} />
             </div>
-            <div className="form-group flex-1" />
           </div>
         </div>
       </div>

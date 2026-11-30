@@ -42,3 +42,18 @@ export function since(ts, now = new Date()) {
 
 export const DOWN_WARNING = 'Bring this cluster down? Its nodes are deleted and all data on their local NVMe disks is lost. The definition is kept.'
 export const DELETE_WARNING = 'Delete this cluster? Its nodes, its definition and all data on their local NVMe disks are lost.'
+
+// How long an operation took, or has been running.
+export function duration(start, end, now = new Date()) {
+  const seconds = Math.max(0, Math.round(((end ? parseUtc(end) : now) - parseUtc(start)) / 1000))
+  if (seconds < 60) return `${seconds} s`
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+// The definition's zone, in words, with the zone that was secured if it differs.
+export function zoneSentence(cluster) {
+  const asked = cluster.definition?.zones?.[0]
+  if (asked === 'any') return cluster.zone ? `Any zone, secured in ${cluster.zone}` : 'Any zone (chosen at bring-up)'
+  return asked
+}

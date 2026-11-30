@@ -7,7 +7,7 @@ from terraform_runner import Stockout, TerraformError
 class FakeTerraform:
     def __init__(self, stockout_zones=(), fail=None, delay_s=0):
         self.stockout_zones, self.fail, self.delay_s = set(stockout_zones), fail, delay_s
-        self.calls, self.held = [], {}
+        self.calls, self.held, self.zones = [], {}, {}
 
     async def apply(self, cluster, variables, emit):
         self.calls.append(("apply", cluster, dict(variables)))
@@ -21,6 +21,7 @@ class FakeTerraform:
             self.held[cluster] = {"reservation"}
             raise TerraformError(self.fail)
         self.held[cluster] = {"reservation", "node_pool", "firewall"}
+        self.zones[cluster] = zone
         emit("Apply complete! Resources: 4 added, 0 changed, 0 destroyed.")
         return {"zone": zone, "node_pool": f"cm-{cluster}", "reservation": f"cm-{cluster}-brokers"}
 
@@ -85,7 +86,7 @@ class FakeKube:
         from kube import ClusterStatus
         if self.auto and ns not in self.statuses:
             if ns in self.resources:
-                self.ready(ns, cluster, brokers_total)
+                self.ready(ns, cluster, brokers_total, zone=self.terraform.zones.get(cluster, "us-central1-c"))
             else:
                 return ClusterStatus(brokers_total if self.held(cluster) else 0, 0, brokers_total, 0, [])
         return self.statuses.get(ns) or ClusterStatus(0, 0, brokers_total, 0, [])

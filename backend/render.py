@@ -1,0 +1,81 @@
+"""Build a cluster's Redpanda resource from its definition."""
+import copy
+import os
+
+import yaml
+
+POOL_LABEL = "cluster-manager/cluster"   # node label and taint key of a cluster's node pool
+STORAGE_CLASS = "csi-driver-lvm-striped-xfs"
+_TEMPLATE = os.path.join(os.path.dirname(__file__), "templates", "redpanda.yaml")
+_MISSING = object()
+
+
+def namespace(name):
+    return f"cm-{name}"
+
+
+def _merge(base, extra):
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge(base[key], value)
+        else:
+            base[key] = copy.deepcopy(value)
+
+
+def _get(tree, path):
+    for key in path:
+        if not isinstance(tree, dict) or key not in tree:
+            return _MISSING
+        tree = tree[key]
+    return tree
+
+
+def _set(tree, path, value):
+    for key in path[:-1]:
+        if not isinstance(tree.get(key), dict):
+            tree[key] = {}
+        tree = tree[key]
+    tree[path[-1]] = value
+
+
+def managed_fields(defn, derived, nodeport):
+    """The fields the tool owns. An override can never change them."""
+    cores = defn.cores or derived.cores
+    memory = defn.memory_gi or derived.memory_gi
+    pod = ("statefulset", "podTemplate", "spec")
+    return {
+        ("image", "tag"): defn.redpanda_version,
+        ("statefulset", "replicas"): defn.brokers,
+        pod + ("nodeSelector",): {POOL_LABEL: defn.name},
+        pod + ("tolerations",): [{"key": POOL_LABEL, "operator": "Equal", "value": defn.name, "effect": "NoSchedule"}],
+        ("resources", "cpu", "cores"): cores,
+        ("resources", "memory", "container", "max"): f"{memory}Gi",
+        ("storage", "persistentVolume", "size"): f"{derived.pvc_gi}Gi",
+        ("storage", "persistentVolume", "storageClass"): STORAGE_CLASS,
+        ("tls", "enabled"): False,
+        ("auth", "sasl", "enabled"): False,
+        ("external", "enabled"): True,
+        ("external", "type"): "NodePort",
+        ("listeners", "kafka", "external", "default", "advertisedPorts"): [nodeport],
+    }
+
+
+def redpanda_resource(defn, derived, nodeport):
+    """Return (resource, ignored): the resource and the override paths a managed field replaced."""
+    with open(_TEMPLATE) as f:
+        cr = yaml.safe_load(f)
+    cr["metadata"]["namespace"] = namespace(defn.name)
+    spec = cr["spec"]["clusterSpec"]
+    _merge(spec.setdefault("config", {}).setdefault("cluster", {}), defn.cluster_properties)
+    _merge(spec, defn.overrides)
+    ignored = []
+    for path, value in managed_fields(defn, derived, nodeport).items():
+        asked = _get(defn.overrides, path)
+        if asked is not _MISSING and asked != value:
+            ignored.append(".".join(path))
+        _set(spec, path, copy.deepcopy(value))
+    return cr, sorted(ignored)
+
+
+def to_yaml(resource):
+    return yaml.safe_dump(resource, sort_keys=False, default_flow_style=False)

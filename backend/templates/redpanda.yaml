@@ -1,0 +1,57 @@
+# Base of every cluster's Redpanda resource. render.py adds what comes from the
+# definition. Field names follow the redpanda chart 26.3.1 (from redpanda-gke).
+apiVersion: cluster.redpanda.com/v1alpha2
+kind: Redpanda
+metadata:
+  name: redpanda
+spec:
+  clusterSpec:
+    # One broker per broker node, and nothing else on those nodes.
+    statefulset:
+      podAntiAffinity:
+        type: hard
+        topologyKey: kubernetes.io/hostname
+
+    storage:
+      persistentVolume:
+        enabled: true
+
+    rackAwareness:
+      enabled: false
+
+    # Clients in the VPC reach each broker on its node's internal IP at the cluster's
+    # Kafka NodePort. The chart sets HOST_IP_ADDRESS from the pod's status.hostIP.
+    external:
+      enabled: true
+      type: NodePort
+      addresses:
+        - $HOST_IP_ADDRESS
+    listeners:
+      admin:
+        external:
+          default:
+            enabled: false
+      http:
+        external:
+          default:
+            enabled: false
+      schemaRegistry:
+        external:
+          default:
+            enabled: false
+
+    config:
+      cluster:
+        partition_autobalancing_mode: continuous
+        admin_api_require_auth: false
+
+    # No license is set: a new cluster runs on Redpanda's built-in 30-day trial license.
+
+    # Host tuning runs from a privileged init container in each broker pod.
+    tuning:
+      tune_aio_events: true
+      apply_host_tuners: true
+
+    monitoring:
+      enabled: true
+      scrapeInterval: 30s

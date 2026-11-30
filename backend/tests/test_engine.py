@@ -1,0 +1,157 @@
+import asyncio
+
+import pytest
+from sqlalchemy import select
+
+import database
+from config import Settings
+from engine import Busy, Engine, NothingToRetry, StepDef
+from fakes import FakeKube, FakeTerraform
+from models import Cluster, Operation, Step
+from tests.conftest import DEFN
+
+
+@pytest.fixture
+async def cid(sessions):
+    async with sessions() as db:
+        c = Cluster(name="t1", definition=DEFN, kafka_nodeport=31100)
+        db.add(c)
+        await db.commit()
+        return c.id
+
+
+def make_engine():
+    return Engine(FakeKube(), FakeTerraform(), Settings(), flush_s=0.01)
+
+
+async def rows(op_id):
+    async with database.SessionLocal() as db:
+        op = await db.get(Operation, op_id)
+        steps = (await db.execute(select(Step).where(Step.operation_id == op_id).order_by(Step.idx))).scalars().all()
+        cluster = await db.get(Cluster, op.cluster_id)
+        return op, steps, cluster
+
+
+def recorder(log, name, fail=False):
+    async def run(ctx):
+        log.append(name)
+        ctx.emit(f"{name} says hello")
+        if fail and fail():
+            raise RuntimeError(f"{name} broke")
+    return StepDef(name, run)
+
+
+async def test_steps_run_in_order_and_state_follows(cid):
+    engine, log = make_engine(), []
+    engine.register("bring up", lambda c: [recorder(log, "one"), recorder(log, "two")], "building", "running")
+    op = await engine.start(cid, "bring up")
+    await engine.wait(op.id)
+    op, steps, cluster = await rows(op.id)
+    assert log == ["one", "two"] and [s.status for s in steps] == ["done", "done"]
+    assert [s.name for s in steps] == ["one", "two"] and steps[0].output == "one says hello\n"
+    assert op.status == "done" and op.finished_at is not None and cluster.state == "running"
+
+
+async def test_state_is_the_running_state_while_the_operation_runs(cid):
+    engine, gate = make_engine(), asyncio.Event()
+
+    async def blocked(ctx):
+        ctx.emit("waiting")
+        await gate.wait()
+    engine.register("bring up", lambda c: [StepDef("blocked", blocked)], "building", "running")
+    op = await engine.start(cid, "bring up")
+    await asyncio.sleep(0.05)
+    op_row, steps, cluster = await rows(op.id)
+    assert cluster.state == "building" and steps[0].status == "running"
+    assert steps[0].output == "waiting\n"          # recorded while the step is still running
+    gate.set()
+    await engine.wait(op.id)
+
+
+async def test_failure_stops_the_operation(cid):
+    engine, log = make_engine(), []
+    engine.register("bring up", lambda c: [recorder(log, "one"), recorder(log, "two", fail=lambda: True),
+                                           recorder(log, "three")], "building", "running")
+    op = await engine.start(cid, "bring up")
+    await engine.wait(op.id)
+    op, steps, cluster = await rows(op.id)
+    assert [s.status for s in steps] == ["done", "failed", "pending"] and log == ["one", "two"]
+    assert op.status == "failed" and op.error == "two: two broke" and cluster.state == "failed"
+    assert "two broke" in steps[1].output
+
+
+async def test_second_operation_is_refused_while_one_runs(cid):
+    engine, gate = make_engine(), asyncio.Event()
+    engine.register("bring up", lambda c: [StepDef("blocked", lambda ctx: gate.wait())], "building", "running")
+    engine.register("bring down", lambda c: [], "stopping", "defined")
+    op = await engine.start(cid, "bring up")
+    with pytest.raises(Busy, match="bring up"):
+        await engine.start(cid, "bring down")
+    gate.set()
+    await engine.wait(op.id)
+
+
+async def test_retry_resumes_from_the_first_incomplete_step(cid):
+    engine, log, broken = make_engine(), [], [True]
+    engine.register("bring up", lambda c: [recorder(log, "one"), recorder(log, "two", fail=lambda: broken[0]),
+                                           recorder(log, "three")], "building", "running")
+    op = await engine.start(cid, "bring up")
+    await engine.wait(op.id)
+    broken[0] = False
+    again = await engine.retry(cid)
+    await engine.wait(again.id)
+    op2, steps, cluster = await rows(again.id)
+    assert again.id == op.id and log == ["one", "two", "two", "three"]
+    assert [s.status for s in steps] == ["done", "done", "done"]
+    assert op2.status == "done" and op2.error is None and cluster.state == "running"
+    assert "retry" in steps[1].output
+
+
+async def test_retry_with_nothing_failed_is_refused(cid):
+    with pytest.raises(NothingToRetry):
+        await make_engine().retry(cid)
+
+
+async def test_recover_fails_operations_left_running(cid):
+    async with database.SessionLocal() as db:
+        op = Operation(cluster_id=cid, kind="bring up", status="running", done_state="running")
+        db.add(op)
+        await db.flush()
+        db.add_all([Step(operation_id=op.id, idx=0, name="one", status="done"),
+                    Step(operation_id=op.id, idx=1, name="two", status="running")])
+        (await db.get(Cluster, cid)).state = "building"
+        await db.commit()
+        op_id = op.id
+    engine, log = make_engine(), []
+    engine.register("bring up", lambda c: [recorder(log, "one"), recorder(log, "two")], "building", "running")
+    await engine.recover()
+    op, steps, cluster = await rows(op_id)
+    assert op.status == "failed" and op.error == "control plane restarted" and cluster.state == "failed"
+    assert [s.status for s in steps] == ["done", "failed"]
+    # and retry picks it up from the interrupted step
+    await engine.wait((await engine.retry(cid)).id)
+    op, steps, cluster = await rows(op_id)
+    assert log == ["two"] and cluster.state == "running"
+
+
+async def test_done_state_none_removes_the_cluster_and_its_history(cid):
+    engine = make_engine()
+    engine.register("delete", lambda c: [], "deleting", None)
+    op = await engine.start(cid, "delete")
+    await engine.wait(op.id)
+    async with database.SessionLocal() as db:
+        assert await db.get(Cluster, cid) is None and await db.get(Operation, op.id) is None
+        assert (await db.execute(select(Step))).scalars().all() == []
+
+
+async def test_context_carries_the_definition_and_can_save_the_zone(cid):
+    engine, seen = make_engine(), {}
+
+    async def step(ctx):
+        seen.update(name=ctx.definition.name, port=ctx.nodeport, kube=ctx.kube, tf=ctx.terraform)
+        await ctx.save_zone("us-central1-f")
+    engine.register("bring up", lambda c: [StepDef("s", step)], "building", "running")
+    await engine.wait((await engine.start(cid, "bring up")).id)
+    assert seen["name"] == "t1" and seen["port"] == 31100 and seen["kube"] is engine.kube and seen["tf"] is engine.terraform
+    async with database.SessionLocal() as db:
+        assert (await db.get(Cluster, cid)).zone == "us-central1-f"

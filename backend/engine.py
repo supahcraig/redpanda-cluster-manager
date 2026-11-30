@@ -1,0 +1,199 @@
+"""Operations: a recorded list of steps, one operation at a time per cluster.
+
+Every step is safe to repeat. A failed operation is retried from its first step
+that did not finish. Nothing here releases cloud resources on failure.
+"""
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import Awaitable, Callable
+
+from sqlalchemy import delete, select
+
+import database
+from models import BUSY_STATES, Cluster, Operation, Step, now
+from schemas import ClusterDefinition
+
+logger = logging.getLogger(__name__)
+
+
+class Busy(Exception):
+    """The cluster already has an operation running. str() is that operation's kind."""
+
+
+class NothingToRetry(Exception):
+    pass
+
+
+@dataclass
+class StepDef:
+    name: str
+    run: Callable[["Ctx"], Awaitable[None]]
+
+
+@dataclass
+class Ctx:
+    cluster_id: int
+    definition: ClusterDefinition
+    nodeport: int
+    zone: str | None
+    emit: Callable[[str], None]
+    kube: object
+    terraform: object
+    settings: object
+
+    async def save_zone(self, zone):
+        """Record the zone that was actually secured."""
+        self.zone = zone
+        async with database.SessionLocal() as db:
+            (await db.get(Cluster, self.cluster_id)).zone = zone
+            await db.commit()
+
+
+class Engine:
+    def __init__(self, kube, terraform, settings, flush_s=0.5):
+        self.kube, self.terraform, self.settings, self.flush_s = kube, terraform, settings, flush_s
+        self._kinds, self._tasks, self._lock = {}, {}, asyncio.Lock()
+
+    def register(self, kind, build, running_state, done_state):
+        """build(cluster) -> list[StepDef]. done_state None: the cluster row is removed on success."""
+        self._kinds[kind] = (build, running_state, done_state)
+
+    async def start(self, cluster_id, kind):
+        build, running_state, done_state = self._kinds[kind]
+        async with self._lock:
+            async with database.SessionLocal() as db:
+                cluster = await db.get(Cluster, cluster_id)
+                await self._refuse_if_busy(db, cluster)
+                steps = build(cluster)
+                op = Operation(cluster_id=cluster_id, kind=kind, done_state=done_state or "")
+                db.add(op)
+                await db.flush()
+                db.add_all([Step(operation_id=op.id, idx=i, name=s.name) for i, s in enumerate(steps)])
+                cluster.state = running_state
+                await db.commit()
+            self._launch(op.id, cluster_id, steps, done_state)
+            return op
+
+    async def retry(self, cluster_id):
+        async with self._lock:
+            async with database.SessionLocal() as db:
+                cluster = await db.get(Cluster, cluster_id)
+                await self._refuse_if_busy(db, cluster)
+                op = (await db.execute(select(Operation).where(Operation.cluster_id == cluster_id)
+                                       .order_by(Operation.id.desc()))).scalars().first()
+                if op is None or op.status != "failed":
+                    raise NothingToRetry(f"{cluster.name} has no failed operation to retry")
+                build, running_state, done_state = self._kinds[op.kind]
+                steps = build(cluster)
+                for step in (await db.execute(select(Step).where(Step.operation_id == op.id))).scalars():
+                    if step.status != "done":
+                        step.status = "pending"
+                        step.output += "--- retry ---\n"
+                op.status, op.error, op.finished_at = "running", None, None
+                cluster.state = running_state
+                await db.commit()
+            self._launch(op.id, cluster_id, steps, done_state)
+            return op
+
+    async def _refuse_if_busy(self, db, cluster):
+        running = (await db.execute(select(Operation).where(
+            Operation.cluster_id == cluster.id, Operation.status == "running"))).scalars().first()
+        if running is not None:
+            raise Busy(running.kind)
+        if cluster.state in BUSY_STATES:
+            raise Busy(cluster.state)
+
+    async def recover(self):
+        """At start-up: anything still marked running was cut off by a restart."""
+        async with database.SessionLocal() as db:
+            for op in (await db.execute(select(Operation).where(Operation.status == "running"))).scalars():
+                op.status, op.error, op.finished_at = "failed", "control plane restarted", now()
+                for step in (await db.execute(select(Step).where(
+                        Step.operation_id == op.id, Step.status == "running"))).scalars():
+                    step.status = "failed"
+                    step.output += "control plane restarted\n"
+                cluster = await db.get(Cluster, op.cluster_id)
+                if cluster is not None:
+                    cluster.state = "failed"
+            await db.commit()
+
+    async def wait(self, operation_id):
+        task = self._tasks.get(operation_id)
+        if task is not None:
+            await task
+
+    def _launch(self, op_id, cluster_id, steps, done_state):
+        task = asyncio.create_task(self._run(op_id, cluster_id, steps, done_state))
+        self._tasks[op_id] = task
+        task.add_done_callback(lambda _: self._tasks.pop(op_id, None))
+
+    async def _run(self, op_id, cluster_id, steps, done_state):
+        try:
+            async with database.SessionLocal() as db:
+                cluster = await db.get(Cluster, cluster_id)
+                rows = (await db.execute(select(Step).where(Step.operation_id == op_id).order_by(Step.idx))).scalars().all()
+                todo = [(row.id, steps[row.idx]) for row in rows if row.status != "done"]
+                ctx = Ctx(cluster_id=cluster_id, definition=ClusterDefinition(**cluster.definition),
+                          nodeport=cluster.kafka_nodeport, zone=cluster.zone, emit=lambda line: None,
+                          kube=self.kube, terraform=self.terraform, settings=self.settings)
+            for step_id, step in todo:
+                error = await self._run_step(step_id, step, ctx)
+                if error is not None:
+                    await self._finish(op_id, cluster_id, "failed", "failed", f"{step.name}: {error}")
+                    return
+            await self._finish(op_id, cluster_id, "done", done_state, None)
+        except Exception as e:   # a bug here must not leave the cluster looking busy for ever
+            logger.exception("operation %s crashed", op_id)
+            await self._finish(op_id, cluster_id, "failed", "failed", f"internal error: {e}")
+
+    async def _run_step(self, step_id, step, ctx):
+        buffer = []
+        ctx.emit = buffer.append
+
+        async def flush():
+            if not buffer:
+                return
+            lines, buffer[:] = list(buffer), []
+            async with database.SessionLocal() as db:
+                row = await db.get(Step, step_id)
+                row.output += "".join(f"{line}\n" for line in lines)
+                await db.commit()
+
+        async def flusher():
+            while True:
+                await asyncio.sleep(self.flush_s)
+                await flush()
+
+        async with database.SessionLocal() as db:
+            (await db.get(Step, step_id)).status = "running"
+            await db.commit()
+        ticker = asyncio.create_task(flusher())
+        error = None
+        try:
+            await step.run(ctx)
+        except Exception as e:
+            error = str(e) or e.__class__.__name__
+            buffer.append(f"FAILED: {error}")
+        finally:
+            ticker.cancel()
+            await asyncio.gather(ticker, return_exceptions=True)
+        await flush()
+        async with database.SessionLocal() as db:
+            (await db.get(Step, step_id)).status = "failed" if error else "done"
+            await db.commit()
+        return error
+
+    async def _finish(self, op_id, cluster_id, status, cluster_state, error):
+        async with database.SessionLocal() as db:
+            op = await db.get(Operation, op_id)
+            op.status, op.error, op.finished_at = status, error, now()
+            cluster = await db.get(Cluster, cluster_id)
+            if status == "done" and cluster_state is None:
+                ids = (await db.execute(select(Operation.id).where(Operation.cluster_id == cluster_id))).scalars().all()
+                await db.execute(delete(Step).where(Step.operation_id.in_(ids)))
+                await db.execute(delete(Operation).where(Operation.cluster_id == cluster_id))
+                await db.delete(cluster)
+            else:
+                cluster.state = cluster_state
+            await db.commit()

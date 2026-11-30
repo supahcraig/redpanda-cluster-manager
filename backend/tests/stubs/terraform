@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Stand-in for terraform. Records each call (cwd and arguments) in $STUB/calls and
+# plays back canned output: $STUB/<command>.out and exit code $STUB/<command>.rc.
+cmd="$1"
+printf '%s\t%s\n' "$PWD" "$*" >> "$STUB/calls"
+[ -f "$STUB/$cmd.out" ] && cat "$STUB/$cmd.out"
+exit "$(cat "$STUB/$cmd.rc" 2>/dev/null || echo 0)"

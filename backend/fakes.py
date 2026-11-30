@@ -28,3 +28,48 @@ class FakeTerraform:
 
     async def forget(self, cluster):
         self.calls.append(("forget", cluster, {}))
+
+
+class FakeKube:
+    def __init__(self):
+        self.namespaces, self.resources, self.statuses, self.calls = set(), {}, {}, []
+
+    async def ensure_namespace(self, ns):
+        self.calls.append(("ensure_namespace", ns))
+        self.namespaces.add(ns)
+
+    async def get_redpanda(self, ns):
+        return self.resources.get(ns)
+
+    async def apply_redpanda(self, ns, body):
+        self.calls.append(("apply_redpanda", ns))
+        self.resources[ns] = body
+
+    async def delete_redpanda(self, ns):
+        self.calls.append(("delete_redpanda", ns))
+        self.resources.pop(ns, None)
+
+    async def delete_pvcs(self, ns):
+        self.calls.append(("delete_pvcs", ns))
+
+    async def delete_namespace(self, ns):
+        self.calls.append(("delete_namespace", ns))
+        self.namespaces.discard(ns)
+        self.statuses.pop(ns, None)
+
+    def set_status(self, ns, status):
+        self.statuses[ns] = status
+
+    def ready(self, ns, cluster, brokers, zone="us-central1-c"):
+        """Every node and broker of the cluster is up."""
+        from kube import BrokerInfo, ClusterStatus
+        self.statuses[ns] = ClusterStatus(brokers, brokers, brokers, 0, [
+            BrokerInfo(f"redpanda-{i}", True, f"gke-cm-{cluster}-{i}", f"10.2.0.{10 + i}", f"10.72.{i}.5", zone)
+            for i in range(brokers)])
+
+    async def status(self, ns, cluster, brokers_total):
+        from kube import ClusterStatus
+        return self.statuses.get(ns) or ClusterStatus(0, 0, brokers_total, 0, [])
+
+    async def versions(self):
+        return {"kubernetes_version": "v1.35.8-gke.fake", "operator_image": "redpanda-operator:v26.3.1"}

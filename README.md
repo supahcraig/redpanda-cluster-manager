@@ -75,10 +75,24 @@ You need: `gcloud` logged in to the project, Terraform 1.7 or later, Helm, Docke
 
 ### 1. Build and push the image
 
+The control plane runs as a container in the host cluster, so it has to be built and stored somewhere the cluster can pull it from. `IMAGE` is the full name of that container image: the registry it is stored in, then a name, then a version tag. You choose it here and give the same value to step 3.
+
+With Artifact Registry in the same project (the install lets the cluster's nodes read from it), one-time setup:
+
 ```sh
-make image IMAGE=<registry>/cluster-manager:0.1.0
-docker push <registry>/cluster-manager:0.1.0
+gcloud artifacts repositories create cluster-manager --repository-format=docker --location=us-central1
+gcloud auth configure-docker us-central1-docker.pkg.dev
 ```
+
+Then build and push:
+
+```sh
+IMAGE=us-central1-docker.pkg.dev/$GOOGLE_PROJECT/cluster-manager/cluster-manager:0.1.0
+make image IMAGE=$IMAGE
+docker push $IMAGE
+```
+
+The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>:<tag>`. Use a new tag whenever you rebuild; `latest` is refused.
 
 ### 2. Create the host cluster
 
@@ -111,7 +125,7 @@ This creates a subnet, router and NAT, the host cluster (`cm-host`) with a two-n
 
 ```sh
 terraform -chdir=terraform/platform init
-terraform -chdir=terraform/platform apply -var image=<registry>/cluster-manager:0.1.0
+terraform -chdir=terraform/platform apply -var image=$IMAGE
 ```
 
 This installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the striped XFS storage class, the Redpanda Operator (cluster scope) and the control plane.
@@ -158,7 +172,7 @@ Do these in order. Skipping the first leaves broker machines running that Terraf
 3. **Remove the platform and control plane:**
 
    ```sh
-   terraform -chdir=terraform/platform destroy -var image=<registry>/cluster-manager:0.1.0
+   terraform -chdir=terraform/platform destroy -var image=$IMAGE
    ```
 
 4. **Empty the state bucket.** Each deleted cluster leaves an empty state object behind and the bucket keeps old versions, so the next step is expected to refuse to delete it until it is emptied. Do this only after step 2 is clean: these objects are the only record of what each cluster created.
@@ -177,7 +191,7 @@ Do these in order. Skipping the first leaves broker machines running that Terraf
 
 6. If the VPC was OMB's, OMB can now be torn down.
 
-The image stays in your registry; delete it there if you no longer want it.
+The image and its Artifact Registry repository stay; delete them there if you no longer want them.
 
 ## Limits of this version
 

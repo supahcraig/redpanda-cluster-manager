@@ -26,4 +26,4 @@ image:
 
 # The whole UI against stand-ins for Terraform and Kubernetes. Touches no cloud and no cluster.
 local:
-	scripts/run-local.sh
+	scripts/run-local.sh $(PORT)

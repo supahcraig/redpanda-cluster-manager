@@ -30,7 +30,7 @@ What every cluster shares: the Kubernetes version, the operator version, the sto
 ```sh
 python3.11 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt
 (cd frontend && npm ci)
-make local        # http://127.0.0.1:8000
+make local        # http://127.0.0.1:8650, or: make local PORT=9001
 ```
 
 This runs the real UI and backend against stand-ins for Terraform and Kubernetes. Bring-ups take a few seconds and always succeed. Nothing in any cloud or cluster is touched.
@@ -87,10 +87,10 @@ This installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the str
 ```sh
 $(terraform -chdir=terraform/install output -raw kubeconfig_command)
 kubectl --context "$(terraform -chdir=terraform/install output -raw kube_context)" \
-  -n cluster-manager port-forward svc/cluster-manager 8000:80
+  -n cluster-manager port-forward svc/cluster-manager 8650:80
 ```
 
-Then open http://localhost:8000. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`. Each cluster's metrics carry its namespace (`cm-<name>`), shown on its page.
+Then open http://localhost:8650. The first number is the port on your machine; pick any free one. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`. Each cluster's metrics carry its namespace (`cm-<name>`), shown on its page.
 
 ## Using a cluster from the OMB rig
 

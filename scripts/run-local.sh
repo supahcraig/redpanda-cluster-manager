@@ -3,7 +3,7 @@
 # Nothing in any cloud or cluster is touched. Usage: scripts/run-local.sh [port]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PORT="${1:-8000}"
+PORT="${1:-8650}"
 ( cd "$ROOT/frontend" && npm run build >/dev/null )
 rm -rf "$ROOT/backend/static" && cp -R "$ROOT/frontend/build" "$ROOT/backend/static"
 cd "$ROOT/backend"

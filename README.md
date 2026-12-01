@@ -1,29 +1,63 @@
 # Redpanda cluster manager
 
-A web UI and control plane for self-managed Redpanda test clusters on GCP. Define a cluster freely (machine size, broker count, local NVMe disks per broker, zone, Redpanda version), bring it up next to others, see where it is and how it is configured, and bring it down again.
+A web UI and control plane for self-managed Redpanda test clusters on GCP.
 
-It complements the OMB rig (`omb-k8s`): this builds clusters, that benchmarks them. The two know nothing about each other; the cluster page gives the addresses to paste into OMB.
+You describe a cluster (machine size, broker count, local NVMe disks per broker, zone, Redpanda version, client ranges, cluster properties), bring it up next to others, see where it runs and how it is configured, and bring it down again. There are no predefined shapes.
 
-The design is in `docs/design.md`. This is plan 1 of 2 (`docs/plans/foundations.md`). Adding and removing brokers and changing a running cluster's configuration are in plan 2 and are not built yet.
+This is plan 1 of 2. Adding and removing brokers and changing a running cluster's configuration are plan 2 and are not built yet. The design is in `docs/design.md`.
 
-## How it works
+**Nothing here has run against a real cloud yet.** It was built and tested against stand-ins for Terraform and Kubernetes. See [Not yet verified](#not-yet-verified-on-a-real-cluster).
 
-- **One host GKE cluster per install**, in one region of one project. The control plane runs in it.
-- **Each Redpanda cluster is a node pool and a namespace of that host cluster.** Its nodes are labelled and tainted for it alone, and it has its own Kafka NodePort.
+## Contents
+
+- [What it does](#what-it-does)
+- [How it works with OMB](#how-it-works-with-omb)
+- [Try it without a cloud](#try-it-without-a-cloud)
+- [Bring it up](#bring-it-up)
+- [Use it](#use-it)
+- [Tear it down](#tear-it-down)
+- [Limits of this version](#limits-of-this-version)
+- [Not yet verified on a real cluster](#not-yet-verified-on-a-real-cluster)
+- [End-to-end checklist](#end-to-end-checklist)
+- [Development](#development)
+
+## What it does
+
+- **One host GKE cluster per install**, in one region of one project. The control plane runs in it. Another region or project is another install.
+- **Each Redpanda cluster is a node pool and a namespace of that host cluster.** Its nodes are labelled and tainted for it alone, its namespace is `cm-<name>`, and it has its own Kafka NodePort. No cluster gets a Kubernetes cluster of its own, so a bring-up takes minutes, not the half hour a new GKE cluster takes.
 - **Machines come from Terraform, Redpanda from the operator.** For each cluster the control plane runs a small Terraform module (a capacity reservation, the node pool, a firewall rule), then writes a Redpanda resource that the Redpanda Operator carries out.
-- **Capacity is reserved first.** If a zone cannot supply the machines, the bring-up fails within seconds and nothing else is created. "Any zone" tries each zone in turn.
-- **A failure never gives capacity back by itself.** The cluster's page says what is held and for how long; a reservation bills from the moment it is created.
-
+- **Capacity is reserved first.** If a zone cannot supply the machines, the bring-up fails within seconds and nothing else is created. "Any zone" tries each configured zone in turn.
+- **A failure never gives capacity back by itself.** The cluster's page says what is held; a reservation bills from the moment it is created. Retry continues from the failed step, and Bring down releases everything.
 - **A run that is cut off is repaired on the next one.** On shutdown the control plane lets Terraform finish the resource in hand. If the pod is killed outright, the next operation on that cluster releases the stale state lock and adopts any `cm-<name>` resource that was created but not recorded.
 
 What every cluster shares: the Kubernetes version, the operator version, the storage driver and the monitoring stack. Everything else is per cluster.
 
-## Limits of this version
+### What bills
 
-- GCP only; `n2d-standard` machines only; local NVMe only (375 GB disks, striped into one XFS volume per broker).
-- One zone per cluster. Brokers of one cluster cannot be spread over zones yet.
-- Plaintext Kafka with no authentication, and no login on the UI.
-- A running cluster cannot be changed. Bring it down, edit the definition, bring it up.
+| When | What exists |
+|---|---|
+| After the install | The host cluster's control plane, two `n2-standard-4` system nodes, a NAT, a small state bucket |
+| While a cluster is up or failed part-way | Its reservation and node pool (the broker machines and their local SSDs) |
+| After Bring down | Nothing for that cluster; only its definition is kept |
+
+## How it works with OMB
+
+This builds clusters; the OMB rig (`omb-k8s`) benchmarks them. The two know nothing about each other. You copy two values from a cluster's page into OMB.
+
+OMB is optional. Without it, install with `create_vpc = true` and connect from wherever you like.
+
+To benchmark with OMB:
+
+1. **Bring OMB up first.** Its VPC must exist before this is installed, because the install puts its subnet in that VPC. Moving an install to another VPC means reinstalling.
+2. **Install into the OMB VPC.** Set `vpc_id` to the OMB VPC, and put the OMB node and pod ranges in both `reserved_cidrs` (so the new ranges avoid them) and `default_client_cidrs` (so they are allowed to connect).
+3. **Check each cluster's client ranges.** They are pre-filled from `default_client_cidrs`. Sharing a VPC is not enough: GCP blocks traffic between the two clusters' nodes until a firewall rule allows it, and the rule is made from the client ranges. With none, nothing outside the host cluster can connect.
+4. **Copy from the cluster's page, under Connection:**
+   - **Seed brokers** go in the OMB settings and driver file. TLS off, SASL off.
+   - **Metrics scrape targets** go in the OMB Prometheus settings. They are broker pod IPs and change each time a cluster is brought up.
+5. **Put the OMB workers in the cluster's zone** to avoid cross-zone traffic charges. The zone is shown beside the cluster's name and on each broker.
+6. **Tear this down before OMB.** While this install's subnet, router and NAT are in the OMB VPC, OMB cannot delete that VPC.
+
+There are two Grafanas: OMB's, and this install's (which holds the broker metrics, labelled by namespace `cm-<name>`).
 
 ## Try it without a cloud
 
@@ -35,7 +69,7 @@ make local        # http://127.0.0.1:8650, or: make local PORT=9001
 
 This runs the real UI and backend against stand-ins for Terraform and Kubernetes. Bring-ups take a few seconds and always succeed. Nothing in any cloud or cluster is touched.
 
-## Install
+## Bring it up
 
 You need: `gcloud` logged in to the project, Terraform 1.7 or later, Helm, Docker, and a registry the project's nodes can pull from (Artifact Registry in the same project works).
 
@@ -48,7 +82,7 @@ docker push <registry>/cluster-manager:0.1.0
 
 ### 2. Create the host cluster
 
-Write `terraform/install/terraform.tfvars`:
+Write `terraform/install/terraform.tfvars` (it is not tracked by git):
 
 ```hcl
 project_id = "<project>"
@@ -56,9 +90,9 @@ region     = "us-central1"
 zone       = "us-central1-a"                                  # host control plane and system nodes
 zones      = ["us-central1-c", "us-central1-a", "us-central1-b", "us-central1-f"]   # where clusters may go; "any zone" tries them in this order
 
-# Either an existing VPC (for example the OMB rig's, so its workers can reach the brokers)...
-vpc_id         = "projects/<project>/global/networks/<vpc>"
-reserved_cidrs = ["10.1.0.0/16", "10.68.0.0/14"]              # ranges already used in that VPC
+# Either an existing VPC (for example the OMB rig's)...
+vpc_id               = "projects/<project>/global/networks/<vpc>"
+reserved_cidrs       = ["10.1.0.0/16", "10.68.0.0/14"]        # ranges already used in that VPC
 default_client_cidrs = ["10.1.0.0/16", "10.68.0.0/14"]        # who will connect: pre-fills each new cluster's client ranges
 # ...or a VPC of its own:
 # create_vpc = true
@@ -71,7 +105,7 @@ terraform -chdir=terraform/install init
 terraform -chdir=terraform/install apply
 ```
 
-This creates a subnet, router and NAT, the host cluster with a two-node system pool, a state bucket and two service accounts. In an existing VPC it changes nothing that is already there.
+This creates a subnet, router and NAT, the host cluster (`cm-host`) with a two-node system pool, a state bucket and two service accounts. In an existing VPC it changes nothing that is already there.
 
 ### 3. Install the platform and the control plane
 
@@ -84,26 +118,78 @@ This installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the str
 
 ### 4. Open the UI
 
+The UI is not exposed outside the cluster. Reach it with a port-forward; the first number is the port on your machine, and any free one will do.
+
 ```sh
 $(terraform -chdir=terraform/install output -raw kubeconfig_command)
 kubectl --context "$(terraform -chdir=terraform/install output -raw kube_context)" \
   -n cluster-manager port-forward svc/cluster-manager 8650:80
 ```
 
-Then open http://localhost:8650. The first number is the port on your machine; pick any free one. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`. Each cluster's metrics carry its namespace (`cm-<name>`), shown on its page.
+Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`.
 
-## Using a cluster from the OMB rig
+## Use it
 
-On the cluster's page, under Connection:
+| Action | What it does |
+|---|---|
+| **New cluster** | Saves a definition. Nothing is created and nothing bills. |
+| **Bring up** | Reserves the machines, creates the node pool and firewall rule, creates the namespace, applies the Redpanda resource and waits for the brokers. |
+| **Retry** | After a failure, continues from the step that failed. |
+| **Bring down** | Deletes the Redpanda resource and its volumes, then the node pool, reservation and firewall rule. All data is lost. The definition is kept, so it can be brought up again. |
+| **Delete** | Brings the cluster down if it was ever built, then removes its namespace and definition. |
 
-- **Seed brokers** go in the OMB settings and driver file. TLS off, SASL off.
-- **Metrics scrape targets** go in the OMB Prometheus settings. They are broker pod IPs and change when a cluster is brought up again.
+The cluster's page shows its region and zone, each broker's zone, the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
 
-The OMB workers must be inside the cluster's **client ranges** (set in the definition, pre-filled from `default_client_cidrs`), or no firewall rule lets them in. Sharing a VPC is not enough: GCP blocks traffic between the two clusters' nodes until a rule allows it. Put the OMB workers in the cluster's zone to avoid cross-zone traffic charges; the zone is shown next to the cluster's name.
+To change a cluster: bring it down, edit the definition, bring it up.
+
+## Tear it down
+
+Do these in order. Skipping the first leaves broker machines running that Terraform on your laptop does not know about.
+
+1. **Delete every cluster in the UI**, and wait for each delete to finish.
+2. **Confirm nothing of theirs is left.** Each of these should show nothing starting with `cm-` except the host's own (`cm-host...`):
+
+   ```sh
+   gcloud compute reservations list
+   gcloud container node-pools list --cluster cm-host --zone <host zone>
+   gcloud compute firewall-rules list
+   ```
+
+3. **Remove the platform and control plane:**
+
+   ```sh
+   terraform -chdir=terraform/platform destroy -var image=<registry>/cluster-manager:0.1.0
+   ```
+
+4. **Empty the state bucket.** Each deleted cluster leaves an empty state object behind and the bucket keeps old versions, so the next step is expected to refuse to delete it until it is emptied. Do this only after step 2 is clean: these objects are the only record of what each cluster created.
+
+   ```sh
+   gcloud storage rm --recursive --all-versions "gs://$(terraform -chdir=terraform/install output -raw state_bucket)/**"
+   ```
+
+5. **Remove the host cluster and network pieces:**
+
+   ```sh
+   terraform -chdir=terraform/install destroy
+   ```
+
+   A VPC that this install created is deleted here. An existing VPC is left as it was found.
+
+6. If the VPC was OMB's, OMB can now be torn down.
+
+The image stays in your registry; delete it there if you no longer want it.
+
+## Limits of this version
+
+- GCP only; `n2d-standard` machines only; local NVMe only (375 GB disks, striped into one XFS volume per broker).
+- One zone per cluster. Brokers of one cluster cannot be spread over zones yet.
+- Plaintext Kafka with no authentication, and no login on the UI.
+- A running cluster cannot be changed. Brokers cannot be added or removed yet.
+- One install per project and region; every cluster uses the install's credentials.
 
 ## Not yet verified on a real cluster
 
-Everything here was built and tested against stand-ins. The first real install is where these are settled; correct this list as they are.
+The first real install is where these are settled; correct this list as they are.
 
 - **The control plane's IAM roles.** `terraform/install/iam.tf` grants `roles/container.clusterAdmin`, `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, the use of the node service account, and object access to the state bucket. Whether these are enough, and whether any is broader than needed, is unconfirmed. A missing permission shows as a failed "Reserve capacity and create nodes" step with the API's 403 message.
 - **Recovery after a hard kill**: releasing a stale state lock and adopting a half-created node pool are tested only against a stand-in for Terraform.
@@ -112,15 +198,18 @@ Everything here was built and tested against stand-ins. The first real install i
 - **A single local SSD** (disk count 1) with the striped storage class. `redpanda-gke` only ran 2 and 4.
 - **Clusters of 1 or 2 brokers.** No `default_topic_replications` is set unless you add it as a cluster property.
 - **How long a node pool takes** to create when capacity is there.
+- **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 
-## End-to-end checklist (for the owner; nothing here is run by the tests)
+## End-to-end checklist
+
+For the owner; nothing here is run by the tests.
 
 1. Bring up a 3-broker `n2d-standard-8` cluster with 2 disks in a named zone. Confirm: brokers ready; the page shows the zone on the cluster and on each broker; a broker's volume is striped across 2 disks (`lvs -o lv_size,stripes,devices` in that node's `csi-driver-lvm-plugin` pod).
 2. From a VM in the client ranges, connect to the seed brokers.
 3. Bring up a second cluster with 1 disk and "Any zone". Confirm the two do not share nodes, each has its own port, and the second shows the zone it secured.
 4. Define a cluster the zone cannot supply (for example 24 disks on many large machines in a named zone). Confirm it fails within seconds, names the zone, and leaves no `cm-<name>` node pool, reservation or firewall rule.
 5. Start a bring-up and delete the control plane pod mid-build. Confirm the cluster shows as failed with "control plane restarted", and that Retry finishes it.
-6. Bring both down, then delete them. Confirm `gcloud compute reservations list`, `gcloud container node-pools list --cluster cm-host --zone <zone>` and `gcloud compute firewall-rules list` show nothing starting with `cm-` except the host's own.
+6. Bring both down, then delete them. Confirm the three `gcloud` lists in [Tear it down](#tear-it-down) show nothing of theirs.
 
 ## Development
 
@@ -132,5 +221,3 @@ make test         # backend tests, chart-render check, Terraform checks, UI test
 - `frontend/`: React (Vite). The stylesheet and layout are copied from the OMB UI.
 - `terraform/cluster/`: the per-cluster module the control plane runs. `terraform/install/` and `terraform/platform/`: the one-time install.
 - The local SSD table is in `backend/shapes.py` and `terraform/cluster/main.tf`; change both together.
-
-To remove an install: delete every cluster in the UI first, then `terraform -chdir=terraform/platform destroy` and `terraform -chdir=terraform/install destroy`.

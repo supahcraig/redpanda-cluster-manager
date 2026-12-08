@@ -5,8 +5,8 @@ import {
   listOperations, retry,
 } from '../api.js'
 import CopyField from '../components/CopyField.jsx'
-import HeldNotice from '../components/HeldNotice.jsx'
 import OperationLog from '../components/OperationLog.jsx'
+import OperationStatus from '../components/OperationStatus.jsx'
 import StateBadge from '../components/StateBadge.jsx'
 import ZoneBadge from '../components/ZoneBadge.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
@@ -122,14 +122,7 @@ export default function ClusterDetailPage() {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
-      {cluster.state === 'failed' && current?.error && (
-        <div className="alert alert-error">
-          <div>
-            <div>{current.kind} failed. {current.error}</div>
-            {status?.held && <div className="mt-4"><HeldNotice held={status.held} /></div>}
-          </div>
-        </div>
-      )}
+      <OperationStatus cluster={cluster} operation={current} held={status?.held} />
 
       <div className="two-col">
         <Card title="Definition">

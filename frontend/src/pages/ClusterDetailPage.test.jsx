@@ -202,3 +202,36 @@ test('it polls every 2 seconds while an operation runs', async () => {
   await waitFor(() => expect(api.getOperation.mock.calls.length).toBe(before + 1))
   vi.useRealTimers()
 })
+
+const RUNNING_OP = { id: 6, kind: 'bring up', status: 'running', error: null, started_at: '2026-11-30T10:00:00', finished_at: null,
+  steps: [{ idx: 0, name: 'Reserve capacity and create nodes', status: 'running', output: 'us-central1-a: no capacity (x)\nus-central1-b: asking for 3 x n2d-standard-4 with 2 local SSD(s) each\n' },
+    { idx: 1, name: 'Wait for nodes', status: 'pending', output: '' }] }
+
+test('while an operation runs, the top of the page says which step and what it last reported', async () => {
+  mock(cluster({ state: 'building', zone: null }), { ops: [RUNNING_OP], op: RUNNING_OP })
+  show()
+  const panel = await screen.findByTestId('operation-status')
+  expect(panel).toHaveTextContent('Bringing up: step 1 of 2')
+  expect(panel).toHaveTextContent('Reserve capacity and create nodes')
+  expect(panel).toHaveTextContent('us-central1-b: asking for 3 x n2d-standard-4')
+  expect(panel.compareDocumentPosition(card('Definition')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test('a failure says which step failed and what to do next', async () => {
+  const failed = { ...RUNNING_OP, status: 'failed', error: 'Reserve capacity and create nodes: no zone in the region had capacity. us-central1-a: no capacity',
+    steps: [{ ...RUNNING_OP.steps[0], status: 'failed' }, RUNNING_OP.steps[1]] }
+  mock(cluster({ state: 'failed', zone: null }), { ops: [failed], op: failed })
+  show()
+  const panel = await screen.findByTestId('operation-status')
+  expect(panel).toHaveTextContent('Bring up failed at step 1 of 2')
+  expect(panel).toHaveTextContent('What you can do')
+  expect(panel).toHaveTextContent(/shortage/i)
+  expect(panel).toHaveTextContent('Nothing was created')
+})
+
+test('a cluster that is defined but not built says what bring up will do', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [], op: null })
+  show()
+  expect(await screen.findByTestId('operation-status')).toHaveTextContent(/Bring up reserves the machines/)
+})
+

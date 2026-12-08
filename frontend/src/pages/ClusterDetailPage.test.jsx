@@ -19,7 +19,8 @@ const STATUS = { nodes_ready: 2, brokers_ready: 1, brokers_total: 2, pvcs_pendin
   { pod: 'redpanda-1', ready: false, node: 'gke-cm-t1-b', node_ip: '10.2.0.9', pod_ip: '10.72.2.5', zone: 'us-central1-f' },
 ] }
 const CONNECTION = { seed_brokers: '10.2.0.8:31100,10.2.0.9:31100', scrape_targets: '10.72.1.5:9644,10.72.2.5:9644',
-  grafana_path: 'http://localhost:3000', kafka_nodeport: 31100, namespace: 'cm-t1' }
+  grafana_path: 'http://localhost:3000', kafka_nodeport: 31100, namespace: 'cm-t1',
+  console: { url: 'http://198.51.100.9:9000', state: 'ready', port_forward: 'kubectl -n cm-t1 port-forward svc/console 8080:8080' } }
 const RESOURCE = { applied: true, yaml: 'kind: Redpanda\nmetadata:\n  namespace: cm-t1\n', ignored_overrides: [],
   chart_version: '26.3.1', storage_class: 'csi-driver-lvm-striped-xfs', kubernetes_version: 'v1.35.8-gke.1',
   operator_image: 'redpanda-operator:v26.3.1' }
@@ -233,5 +234,79 @@ test('a cluster that is defined but not built says what bring up will do', async
   mock(cluster({ state: 'defined', zone: null }), { ops: [], op: null })
   show()
   expect(await screen.findByTestId('operation-status')).toHaveTextContent(/Bring up reserves the machines/)
+})
+
+// --- Console and rpk ---
+
+test('a running cluster links to its Console in a new tab, at the top and under Connection', async () => {
+  mock()
+  show()
+  const head = (await screen.findByRole('heading', { name: 't1' })).closest('.page-header')
+  const top = await within(head).findByRole('link', { name: /Console/ })
+  expect(top).toHaveAttribute('href', 'http://198.51.100.9:9000')
+  expect(top).toHaveAttribute('target', '_blank')
+  expect(within(card('Connection')).getByRole('link', { name: /Console/ })).toHaveAttribute('href', 'http://198.51.100.9:9000')
+})
+
+test('a Console whose address is not ready says so, and has no link', async () => {
+  mock()
+  api.getConnection.mockResolvedValue({ ...CONNECTION, console: { ...CONNECTION.console, url: null, state: 'starting' } })
+  show()
+  const conn = await waitFor(() => card('Connection'))
+  await waitFor(() => expect(conn).toHaveTextContent(/Console.*starting/i))
+  expect(screen.queryByRole('link', { name: /Console/ })).toBeNull()
+})
+
+test('a Console that is not public shows the port-forward command', async () => {
+  mock()
+  api.getConnection.mockResolvedValue({ ...CONNECTION, console: { ...CONNECTION.console, url: null, state: 'internal' } })
+  show()
+  const conn = await waitFor(() => card('Connection'))
+  await waitFor(() => expect(conn).toHaveTextContent('kubectl -n cm-t1 port-forward svc/console 8080:8080'))
+})
+
+test('rpk commands run against the cluster and show their output', async () => {
+  mock()
+  api.runRpk.mockResolvedValue({ command: 'rpk topic list', exit_code: 0, output: 'NAME  PARTITIONS\norders  3\n', broker: 'redpanda-0' })
+  show()
+  const cli = await waitFor(() => card('rpk'))
+  await userEvent.type(within(cli).getByLabelText('rpk command'), 'topic list{Enter}')
+  expect(api.runRpk).toHaveBeenCalledWith('1', 'topic list')
+  await waitFor(() => expect(cli.querySelector('.rpk-output')).toHaveTextContent('orders 3'))
+  expect(cli).toHaveTextContent('rpk topic list')
+  expect(within(cli).getByLabelText('rpk command')).toHaveValue('')
+})
+
+test('a failing rpk command shows its exit code, and a refused one shows the reason', async () => {
+  mock()
+  api.runRpk.mockResolvedValueOnce({ command: 'rpk nonsense', exit_code: 1, output: 'unknown command', broker: 'redpanda-0' })
+  api.runRpk.mockRejectedValueOnce(new Error('no broker is ready to run the command'))
+  show()
+  const cli = await waitFor(() => card('rpk'))
+  const input = within(cli).getByLabelText('rpk command')
+  await userEvent.type(input, 'nonsense{Enter}')
+  expect(await within(cli).findByText(/exit code 1/)).toBeInTheDocument()
+  await userEvent.type(input, 'cluster info{Enter}')
+  expect(await within(cli).findByText(/no broker is ready/)).toBeInTheDocument()
+})
+
+test('rpk has one-click commands and recalls earlier ones with the up arrow', async () => {
+  mock()
+  api.runRpk.mockResolvedValue({ command: 'rpk cluster info', exit_code: 0, output: 'ok', broker: 'redpanda-0' })
+  show()
+  const cli = await waitFor(() => card('rpk'))
+  await userEvent.click(within(cli).getByRole('button', { name: 'cluster info' }))
+  expect(api.runRpk).toHaveBeenCalledWith('1', 'cluster info')
+  const input = within(cli).getByLabelText('rpk command')
+  await waitFor(() => expect(input).not.toBeDisabled())
+  await userEvent.type(input, '{ArrowUp}')
+  expect(input).toHaveValue('cluster info')
+})
+
+test('a cluster that is not running has no rpk card', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [], op: null })
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(screen.queryByRole('heading', { name: 'rpk' })).toBeNull()
 })
 

@@ -37,6 +37,7 @@ export const retry = (id) => request('POST', `/clusters/${id}/retry`)
 
 export const getStatus = (id) => request('GET', `/clusters/${id}/status`)
 export const getConnection = (id) => request('GET', `/clusters/${id}/connection`)
+export const runRpk = (id, command) => request('POST', `/clusters/${id}/rpk`, { command })
 export const getResource = (id) => request('GET', `/clusters/${id}/resource`)
 export const listOperations = (id) => request('GET', `/clusters/${id}/operations`)
 export const getOperation = (id) => request('GET', `/operations/${id}`)

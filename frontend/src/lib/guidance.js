@@ -6,6 +6,7 @@ const HINTS = {
   'Create namespace': 'Takes a few seconds.',
   'Apply Redpanda resource': 'Hands the cluster to the Redpanda Operator. Takes a few seconds.',
   'Wait for brokers': 'The operator starts the brokers and their volumes. Usually a few minutes.',
+  'Start Console': 'Starts Redpanda Console for this cluster. Takes a few seconds; its address follows a minute or two later.',
   'Delete Redpanda resource': 'The operator stops the brokers.',
   'Delete volume claims': 'Removes the broker volumes. All data is lost here.',
   'Destroy nodes and reservation': 'Deletes the nodes, the reservation and the firewall rule. Takes a few minutes; billing stops when it finishes.',

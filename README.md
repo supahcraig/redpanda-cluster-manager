@@ -171,6 +171,18 @@ Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring
 | **Bring down** | Deletes the Redpanda resource and its volumes, then the node pool, reservation and firewall rule. All data is lost. The definition is kept, so it can be brought up again. |
 | **Delete** | Brings the cluster down if it was ever built, then removes its namespace and definition. |
 
+### rpk from the page
+
+A running cluster's page has an **rpk** card: a command line that runs `rpk` inside one of the cluster's brokers, where it is already connected. Nothing needs installing or configuring on your machine. Type what follows `rpk` (for example `topic create orders -p 3`); there are one-click buttons for common commands, and the up arrow recalls earlier ones. Each command is cut off after 30 seconds, so commands that wait for input or run until interrupted cannot finish there.
+
+### Redpanda Console
+
+Every cluster gets its own Redpanda Console at bring-up, and the page links to it (**Console ↗** at the top, and under Connection); it opens in a new tab.
+
+- **With the UI on a load balancer** (`ui_allowed_cidrs` or `ui_allow_my_ip`), each Console is on its own port of the UI's address, starting at 9000 (`http://<ui address>:9000`, `:9001`, …), open to the same allowed addresses. The link appears a minute or two after bring-up, once the load balancer has its address.
+- **Without**, Console stays inside the cluster and the page shows the port-forward command for it.
+- Console has no login of its own.
+
 The cluster's page shows its region and zone, each broker's zone, the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
 
 To change a cluster: bring it down, edit the definition, bring it up.
@@ -232,6 +244,8 @@ The first real install is where these are settled; correct this list as they are
 - **A single local SSD** (disk count 1) with the striped storage class. `redpanda-gke` only ran 2 and 4.
 - **Clusters of 1 or 2 brokers.** No `default_topic_replications` is set unless you add it as a cluster property.
 - **How long a node pool takes** to create when capacity is there.
+- **Console.** The Console resource's fields were checked against the installed operator's schema, but none has been created yet. Putting each Console on a port of the UI's address relies on GKE letting load balancer Services share a reserved address when their ports differ, which Google's documentation describes and this has not tried. If a Console's link never appears, `kubectl -n cm-<name> describe svc console-public` says why.
+- **rpk from the page.** Run for real against a running cluster from a laptop (exit codes, the 30-second cut-off); not yet run from inside the control plane pod, where it also needs the `pods/exec` permission the chart now grants.
 - **The load balancers for the UI and Grafana.** Built from the OMB rig's pattern and checked only by rendering; not yet applied to a real install.
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 

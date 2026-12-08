@@ -7,6 +7,7 @@ import {
 import CopyField from '../components/CopyField.jsx'
 import OperationLog from '../components/OperationLog.jsx'
 import OperationStatus from '../components/OperationStatus.jsx'
+import RpkTerminal from '../components/RpkTerminal.jsx'
 import StateBadge from '../components/StateBadge.jsx'
 import ZoneBadge from '../components/ZoneBadge.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
@@ -37,6 +38,21 @@ function Grid({ rows }) {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+// Where the cluster's Console is: a link once it has an address, otherwise why not and what to do.
+function ConsoleCell({ console }) {
+  if (!console || console.state === 'none') return 'Not started'
+  if (console.url) {
+    return <a href={console.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>Open Console ↗</a>
+  }
+  if (console.state === 'starting') return 'Starting: its load balancer has no address yet (a minute or two)'
+  return (
+    <div>
+      <div className="text-muted text-small">Not public. Run this, then open http://localhost:8080</div>
+      <CopyField name="Console port-forward" value={console.port_forward} />
     </div>
   )
 }
@@ -113,6 +129,9 @@ export default function ClusterDetailPage() {
           <ZoneBadge cluster={cluster} />
         </div>
         <div className="flex gap-8">
+          {connection?.console?.url && (
+            <a className="btn btn-secondary" href={connection.console.url} target="_blank" rel="noopener noreferrer">Console ↗</a>
+          )}
           {actions.includes('up') && <button type="button" className="btn btn-primary" onClick={() => act(bringUp)}>Bring up</button>}
           {actions.includes('retry') && <button type="button" className="btn btn-primary" onClick={() => act(retry)}>Retry</button>}
           {actions.includes('edit') && <Link className="btn btn-secondary" to={`/clusters/${id}/edit`}>Edit</Link>}
@@ -155,10 +174,17 @@ export default function ClusterDetailPage() {
           <Grid rows={[
             ['Seed brokers', <CopyField key="s" name="seed brokers" value={connection.seed_brokers} />],
             ['Metrics scrape targets', <CopyField key="m" name="scrape targets" value={connection.scrape_targets} />],
+            ['Redpanda Console', <ConsoleCell key="c" console={connection.console} />],
             ['Security', 'Plaintext, no authentication'],
             ['Grafana', <a key="g" href={connection.grafana_path} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent)' }}>Grafana ↗</a>],
             ['Namespace', <CopyField key="n" name="namespace" value={connection.namespace} />],
           ]} />
+        </Card>
+      )}
+
+      {cluster.state === 'running' && (
+        <Card title="rpk" aside={<span className="text-muted text-small">Runs inside a broker of this cluster</span>}>
+          <RpkTerminal clusterId={id} />
         </Card>
       )}
 

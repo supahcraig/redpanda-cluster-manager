@@ -10,7 +10,10 @@ ADMIN_PORT = 9644
 BROKER_SELECTOR = "app.kubernetes.io/component=redpanda-statefulset"
 ZONE_LABEL = "topology.kubernetes.io/zone"
 CRD = dict(group="cluster.redpanda.com", version="v1alpha2", plural="redpandas")
+CONSOLE_CRD = dict(group="cluster.redpanda.com", version="v1alpha2", plural="consoles")
 RESOURCE_NAME = "redpanda"
+BROKER_CONTAINER = "redpanda"
+MAX_OUTPUT = 256 * 1024
 
 
 @dataclass
@@ -86,6 +89,16 @@ def seed_brokers(status, nodeport):
 def scrape_targets(status):
     """Broker pod IPs at the admin port, for an external Prometheus."""
     return ",".join(f"{b.pod_ip}:{ADMIN_PORT}" for b in status.brokers if b.pod_ip)
+
+
+def exit_code(status):
+    """The exit code in the status object Kubernetes sends when an exec'd command ends."""
+    if status.get("status") == "Success":
+        return 0
+    for cause in status.get("details", {}).get("causes", []):
+        if cause.get("reason") == "ExitCode":
+            return int(cause["message"])
+    return None
 
 
 MANAGED_BY = ("app.kubernetes.io/managed-by", "cluster-manager")
@@ -196,6 +209,86 @@ class Kube:
         nodes = await _sync(self.core.list_node, label_selector=f"{POOL_LABEL}={cluster}")
         items = lambda r: self._plain(r).get("items", []) if r is not None else []
         return summarise(items(pods), items(pvcs), items(nodes), cluster, brokers_total)
+
+    async def apply_console(self, ns, console, service):
+        """Create or update the Console resource, and the public Service (removed when service is None)."""
+        name = console["metadata"]["name"]
+        current = await self._ignore_missing(self.custom.get_namespaced_custom_object, namespace=ns, name=name, **CONSOLE_CRD)
+        if current is None:
+            await _sync(self.custom.create_namespaced_custom_object, namespace=ns, body=console, **CONSOLE_CRD)
+        else:
+            body = {**console, "metadata": {**console["metadata"], "resourceVersion": current["metadata"]["resourceVersion"]}}
+            await _sync(self.custom.replace_namespaced_custom_object, namespace=ns, name=name, body=body, **CONSOLE_CRD)
+        from render import CONSOLE_PUBLIC_SERVICE
+        if service is None:
+            await self._ignore_missing(self.core.delete_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns)
+        elif await self._ignore_missing(self.core.read_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns) is None:
+            await _sync(self.core.create_namespaced_service, ns, service)
+        else:
+            await _sync(self.core.patch_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns, service)
+
+    async def delete_console(self, ns):
+        if not await self._ours(ns):
+            return
+        from render import CONSOLE_NAME, CONSOLE_PUBLIC_SERVICE
+        await self._ignore_missing(self.core.delete_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns)
+        await self._ignore_missing(self.custom.delete_namespaced_custom_object, namespace=ns, name=CONSOLE_NAME, **CONSOLE_CRD)
+
+    async def console(self, ns):
+        """Whether the namespace has a Console, and the outside address of its load balancer once one is assigned."""
+        from render import CONSOLE_NAME, CONSOLE_PUBLIC_SERVICE
+        found = await self._ignore_missing(self.custom.get_namespaced_custom_object, namespace=ns, name=CONSOLE_NAME, **CONSOLE_CRD)
+        service = await self._ignore_missing(self.core.read_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns)
+        ingress = (service.status.load_balancer.ingress or []) if service is not None and service.status.load_balancer else []
+        return {"exists": found is not None, "address": ingress[0].ip if ingress else None}
+
+    async def rpk(self, ns, pod, args, timeout_s):
+        """Run `rpk <args>` in a broker pod, where rpk is already set up for the cluster. Returns (exit code, output)."""
+        return await _sync(self._exec, ns, pod, ["rpk", *args], timeout_s)
+
+    def _exec(self, ns, pod, command, timeout_s):
+        import json
+        import time
+        from kubernetes.stream import stream
+        from websocket import ABNF, WebSocketConnectionClosedException, WebSocketTimeoutException
+        # A client of its own: stream() swaps the client's request method while it runs.
+        api = self._client.CoreV1Api(self._client.ApiClient())
+        resp = stream(api.connect_get_namespaced_pod_exec, pod, ns, command=command, container=BROKER_CONTAINER,
+                      stderr=True, stdin=False, stdout=True, tty=False, _preload_content=False)
+        # Frames are read here, not with the client's update(): that polls the raw socket and so misses frames
+        # already decrypted and buffered, which left finished commands looking as if they were still running.
+        sock = resp.sock
+        sock.settimeout(1)
+        chunks, size, code, note, deadline = [], 0, None, "", time.monotonic() + timeout_s
+        try:
+            while True:
+                if time.monotonic() > deadline:
+                    note = (f"\n[stopped after {timeout_s:.0f} s. Commands that wait for input or run until "
+                            "interrupted cannot be used here.]\n")
+                    break
+                try:
+                    op_code, frame = sock.recv_data_frame(True)
+                except WebSocketTimeoutException:
+                    continue
+                except WebSocketConnectionClosedException:
+                    break
+                if op_code == ABNF.OPCODE_CLOSE:
+                    break
+                if op_code not in (ABNF.OPCODE_BINARY, ABNF.OPCODE_TEXT) or len(frame.data) < 2:
+                    continue
+                channel, text = frame.data[0], frame.data[1:].decode("utf-8", "replace")
+                if channel in (1, 2):                 # stdout, stderr
+                    chunks.append(text)
+                    size += len(text)
+                    if size > MAX_OUTPUT:
+                        note = f"\n[stopped: more than {MAX_OUTPUT // 1024} KB of output]\n"
+                        break
+                elif channel == 3:                    # the command's final status
+                    code = exit_code(json.loads(text))
+                    break
+        finally:
+            resp.close()
+        return code, "".join(chunks)[:MAX_OUTPUT] + note
 
     async def versions(self):
         version = await _sync(self._client.VersionApi().get_code)

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from operations import build_engine
 from routers import clusters, meta
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
+logger = logging.getLogger(__name__)
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
 
@@ -27,11 +29,29 @@ def make_engine(settings):
     return build_engine(kube, terraform, settings)
 
 
+async def ensure_consoles(engine):
+    """Give every running cluster its Console, and bring its public Service in line with the install's allowed
+    ranges. Covers clusters brought up before Console existed, and a change to the ranges."""
+    from sqlalchemy import select
+
+    from models import Cluster
+    from operations import ensure_console
+    async with database.SessionLocal() as db:
+        running = [(c.name, c.kafka_nodeport) for c in (await db.execute(select(Cluster).where(Cluster.state == "running"))).scalars()]
+    for name, nodeport in running:
+        try:
+            await ensure_console(engine.kube, engine.settings, name, nodeport)
+        except Exception:
+            logger.exception("could not start the Console of %s", name)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await database.init_db()
     await app.state.engine.recover()
+    consoles = asyncio.create_task(ensure_consoles(app.state.engine))
     yield
+    consoles.cancel()
     # Stopping: let any running Terraform finish what it is doing, so no lock or half-made resource is left.
     shutdown = getattr(app.state.engine.terraform, "shutdown", None)
     if shutdown is not None:

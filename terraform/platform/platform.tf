@@ -145,6 +145,8 @@ resource "helm_release" "cluster_manager" {
       CM_DEFAULT_CLIENT_CIDRS  = join(",", local.install.default_client_cidrs)
       CM_CHART_VERSION         = var.operator_chart_version
       CM_GRAFANA_URL           = local.grafana_url
+      CM_UI_ADDRESS            = local.exposed ? google_compute_address.ui[0].address : ""
+      CM_UI_ALLOWED_CIDRS      = join(",", local.ui_cidrs)
     }
   })]
 

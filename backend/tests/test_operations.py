@@ -69,7 +69,7 @@ async def test_bring_up_happy_path(sessions_ready):
     c = await rig.cluster()
     assert op.status == "done", op.error
     assert [s.name for s in op.steps] == ["Reserve capacity and create nodes", "Wait for nodes", "Create namespace",
-                                          "Apply Redpanda resource", "Wait for brokers"]
+                                          "Apply Redpanda resource", "Wait for brokers", "Start Console"]
     assert c.state == "running" and c.zone == "us-central1-c"
     assert rig.tf.held == {"t1": {"reservation", "node_pool", "firewall"}}
     applied = rig.kube.resources["cm-t1"]
@@ -92,7 +92,7 @@ async def test_named_zone_stockout_fails_fast_and_holds_nothing(sessions_ready):
     c = await rig.cluster()
     assert c.state == "failed" and "us-central1-c" in op.error and "no capacity" in op.error
     assert rig.tf.held == {} and len(rig.tf.calls) == 1 and c.zone is None
-    assert [s.status for s in op.steps] == ["failed", "pending", "pending", "pending", "pending"]
+    assert [s.status for s in op.steps] == ["failed", "pending", "pending", "pending", "pending", "pending"]
 
 
 async def test_any_zone_uses_the_first_with_capacity(sessions_ready):
@@ -136,7 +136,8 @@ async def test_failure_after_nodes_exist_keeps_the_reservation(sessions_ready):
     rig.kube.set_status("cm-t1", ClusterStatus(3, 0, 3, 0, []))    # nodes up, brokers never ready
     op = await rig.run("bring up")
     assert (await rig.cluster()).state == "failed" and "0 of 3 brokers ready" in op.error
-    assert "reservation" in rig.tf.held["t1"] and op.steps[-1].status == "failed"
+    assert "reservation" in rig.tf.held["t1"]
+    assert [x.status for x in op.steps if x.name == "Wait for brokers"] == ["failed"]
 
 
 async def test_pending_claim_fails_within_the_grace_period_with_the_cause(sessions_ready):
@@ -223,3 +224,42 @@ async def test_an_unexpected_error_in_apply_keeps_the_zone(sessions_ready):
     rig.tf.apply = boom
     op = await rig.run("bring up")
     assert "not a terraform error" in op.error and (await rig.cluster()).zone == "us-central1-a"
+
+
+# --- Console ---
+
+async def test_bring_up_starts_a_console_last(sessions_ready):
+    rig = await Rig().create()
+    op = await rig.run("bring up")
+    assert op.status == "done", op.error
+    assert op.steps[-1].name == "Start Console" and op.steps[-1].status == "done"
+    assert "cm-t1" in rig.kube.consoles
+    assert rig.kube.consoles["cm-t1"]["service"] is None      # no allowed ranges configured: nothing public
+
+
+async def test_console_is_public_only_to_the_installs_allowed_ranges(sessions_ready):
+    rig = Rig()
+    rig.engine.settings.ui_address, rig.engine.settings.ui_allowed_cidrs = "198.51.100.9", "203.0.113.7/32, 203.0.113.8/32"
+    await rig.create()
+    await rig.run("bring up")
+    spec = rig.kube.consoles["cm-t1"]["service"]["spec"]
+    assert spec["loadBalancerSourceRanges"] == ["203.0.113.7/32", "203.0.113.8/32"] and spec["ports"][0]["port"] == 9000
+
+
+async def test_a_console_that_cannot_start_does_not_fail_a_working_cluster(sessions_ready):
+    rig = await Rig().create()
+
+    async def broken(ns, console, service):
+        raise RuntimeError("consoles.cluster.redpanda.com is forbidden")
+    rig.kube.apply_console = broken
+    op = await rig.run("bring up")
+    c = await rig.cluster()
+    assert op.status == "done" and c.state == "running"
+    assert "Console could not be started" in op.steps[-1].output and "forbidden" in op.steps[-1].output
+
+
+async def test_bring_down_removes_the_console(sessions_ready):
+    rig = await Rig().create()
+    await rig.run("bring up")
+    await rig.run("bring down")
+    assert "cm-t1" not in rig.kube.consoles

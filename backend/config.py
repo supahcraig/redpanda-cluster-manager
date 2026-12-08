@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     node_service_account: str = ""
     grafana_url: str = "http://localhost:3000"   # reached by port-forward, as the OMB UI's is
     redpanda_versions: str = "v26.3.1"
+    ui_address: str = ""            # the reserved address the UI's load balancer uses; each Console gets a port on it
+    ui_allowed_cidrs: str = ""      # comma-separated; who may reach the UI, Grafana and each Console. Empty: nothing is public
+    rpk_timeout_s: float = 30       # an rpk command run from the UI is cut off after this
     default_client_cidrs: str = ""  # comma-separated; pre-fills a new cluster's client ranges
     chart_version: str = "26.3.1"   # the redpanda chart bundled with the pinned operator
     fake_delay_s: float = 0         # CM_FAKE only: how long the stand-in Terraform takes
@@ -37,6 +40,10 @@ class Settings(BaseSettings):
     @property
     def default_client_cidr_list(self):
         return [c.strip() for c in self.default_client_cidrs.split(",") if c.strip()]
+
+    @property
+    def ui_allowed_cidr_list(self):
+        return [c.strip() for c in self.ui_allowed_cidrs.split(",") if c.strip()]
 
     @property
     def version_list(self):

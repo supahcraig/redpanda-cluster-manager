@@ -107,8 +107,33 @@ async def wait_for_brokers(ctx):
         raise RuntimeError(f"{last.brokers_ready} of {want} brokers ready after {ctx.settings.broker_timeout_s:.0f} s")
 
 
+async def ensure_console(kube, settings, name, nodeport):
+    """Create or update a cluster's Console, and its public Service if the install allows any address in."""
+    service = render.console_service(name, nodeport, settings.ui_address, settings.ui_allowed_cidr_list)
+    await kube.apply_console(render.namespace(name), render.console_resource(name), service)
+    return service
+
+
+async def start_console(ctx):
+    """The cluster is already up, so a Console that cannot start is reported here and does not fail the bring-up."""
+    d = ctx.definition
+    try:
+        service = await ensure_console(ctx.kube, ctx.settings, d.name, ctx.nodeport)
+    except Exception as e:
+        ctx.emit(f"Console could not be started: {e}. The cluster itself is up; this step is tried again when "
+                 "the control plane restarts.")
+        return
+    if service is None:
+        ctx.emit("Console started inside the cluster. The install allows no outside address, so it is reached by port-forward.")
+    else:
+        ctx.emit(f"Console started; it will be on port {render.console_port(ctx.nodeport)} of the UI's address "
+                 "once its load balancer is ready (a minute or two).")
+
+
 async def delete_resource(ctx):
-    await ctx.kube.delete_redpanda(render.namespace(ctx.definition.name))
+    ns = render.namespace(ctx.definition.name)
+    await ctx.kube.delete_console(ns)
+    await ctx.kube.delete_redpanda(ns)
 
 
 async def delete_claims(ctx):
@@ -145,7 +170,7 @@ async def forget_state(ctx):
 def bring_up(cluster):
     return [StepDef("Reserve capacity and create nodes", reserve_and_create), StepDef("Wait for nodes", wait_for_nodes),
             StepDef("Create namespace", create_namespace), StepDef("Apply Redpanda resource", apply_resource),
-            StepDef("Wait for brokers", wait_for_brokers)]
+            StepDef("Wait for brokers", wait_for_brokers), StepDef("Start Console", start_console)]
 
 
 def bring_down(cluster):

@@ -79,3 +79,46 @@ def redpanda_resource(defn, derived, nodeport):
 
 def to_yaml(resource):
     return yaml.safe_dump(resource, sort_keys=False, default_flow_style=False)
+
+
+# --- Redpanda Console, one per cluster ---
+
+CONSOLE_LABEL = "cluster-manager/console"   # on the Console pods, so this tool's Service can select them
+CONSOLE_NAME = "console"
+CONSOLE_PUBLIC_SERVICE = "console-public"
+CONSOLE_TARGET_PORT = 8080
+CONSOLE_FIRST_PORT = 9000
+
+
+def console_port(nodeport):
+    """The port of a cluster's Console on the UI's address: one per cluster, following its Kafka NodePort."""
+    import ports
+    return CONSOLE_FIRST_PORT + (nodeport - ports.FIRST)
+
+
+def console_resource(name):
+    """The operator's Console resource, connected to the cluster's Redpanda resource in the same namespace."""
+    return {
+        "apiVersion": "cluster.redpanda.com/v1alpha2", "kind": "Console",
+        "metadata": {"name": CONSOLE_NAME},
+        "spec": {
+            "cluster": {"clusterRef": {"name": "redpanda"}},
+            "podLabels": {CONSOLE_LABEL: name},
+            "service": {"type": "ClusterIP", "port": CONSOLE_TARGET_PORT, "targetPort": CONSOLE_TARGET_PORT},
+        },
+    }
+
+
+def console_service(name, nodeport, address, allowed_cidrs):
+    """A load balancer for the Console on the UI's address, open only to the allowed ranges. None when there are none."""
+    if not allowed_cidrs:
+        return None
+    spec = {
+        "type": "LoadBalancer",
+        "loadBalancerSourceRanges": list(allowed_cidrs),
+        "selector": {CONSOLE_LABEL: name},
+        "ports": [{"name": "http", "port": console_port(nodeport), "targetPort": CONSOLE_TARGET_PORT}],
+    }
+    if address:
+        spec["loadBalancerIP"] = address
+    return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": CONSOLE_PUBLIC_SERVICE}, "spec": spec}

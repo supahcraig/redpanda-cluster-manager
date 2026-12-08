@@ -39,6 +39,27 @@ class FakeKube:
         """auto: nodes are always ready and brokers are ready once a resource is applied (local runs)."""
         self.namespaces, self.resources, self.statuses, self.calls = set(), {}, {}, []
         self.auto, self.volumes = auto, 0
+        self.consoles, self.console_address, self.rpk_result = {}, "198.51.100.9", None
+
+    async def apply_console(self, ns, console, service):
+        self.calls.append(("apply_console", ns))
+        self.consoles[ns] = {"console": console, "service": service}
+
+    async def delete_console(self, ns):
+        self.calls.append(("delete_console", ns))
+        self.consoles.pop(ns, None)
+
+    async def console(self, ns):
+        found = self.consoles.get(ns)
+        if found is None:
+            return {"exists": False, "address": None}
+        return {"exists": True, "address": self.console_address if found["service"] else None}
+
+    async def rpk(self, ns, pod, args, timeout_s):
+        self.calls.append(("rpk", ns, pod, list(args)))
+        if self.rpk_result is not None:
+            return self.rpk_result
+        return 0, f"(stand-in) rpk {' '.join(args)}\nNo real cluster is behind this local run.\n"
 
     async def ensure_namespace(self, ns):
         self.calls.append(("ensure_namespace", ns))
@@ -69,6 +90,7 @@ class FakeKube:
 
     async def delete_namespace(self, ns):
         self.calls.append(("delete_namespace", ns))
+        self.consoles.pop(ns, None)
         self.namespaces.discard(ns)
         self.statuses.pop(ns, None)
 

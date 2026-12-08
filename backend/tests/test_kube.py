@@ -113,3 +113,11 @@ def test_a_namespace_that_is_still_being_deleted_is_reported():
     with pytest.raises(RuntimeError, match="still being deleted"):
         check_namespace({"metadata": {"name": "cm-t1", "deletionTimestamp": "2026-11-30T10:00:00Z",
                                       "labels": {"app.kubernetes.io/managed-by": "cluster-manager"}}})
+
+
+def test_exit_code_is_read_from_the_exec_status():
+    from kube import exit_code
+    assert exit_code({"metadata": {}, "status": "Success"}) == 0
+    assert exit_code({"status": "Failure", "reason": "NonZeroExitCode",
+                      "details": {"causes": [{"reason": "ExitCode", "message": "1"}]}}) == 1
+    assert exit_code({"status": "Failure", "message": "container not found"}) is None

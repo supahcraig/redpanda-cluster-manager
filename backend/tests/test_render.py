@@ -97,3 +97,33 @@ def test_no_license_reference_by_default():
 
 def test_metrics_are_scraped_by_the_host_prometheus():
     assert spec(redpanda_resource(defn(), D, 31100)[0])["monitoring"]["enabled"] is True
+
+
+# --- Console ---
+
+def test_each_cluster_gets_its_own_console_port():
+    from render import console_port
+    assert console_port(31100) == 9000 and console_port(31101) == 9001 and console_port(31999) == 9899
+
+
+def test_the_console_resource_points_at_the_clusters_redpanda():
+    from render import CONSOLE_LABEL, console_resource
+    r = console_resource("t1")
+    assert (r["apiVersion"], r["kind"], r["metadata"]["name"]) == ("cluster.redpanda.com/v1alpha2", "Console", "console")
+    assert r["spec"]["cluster"]["clusterRef"]["name"] == "redpanda"
+    assert r["spec"]["podLabels"] == {CONSOLE_LABEL: "t1"}
+    assert r["spec"]["service"]["targetPort"] == 8080
+
+
+def test_no_public_console_service_without_allowed_ranges():
+    from render import console_service
+    assert console_service("t1", 31100, "198.51.100.9", []) is None
+
+
+def test_the_public_console_service_is_limited_to_the_allowed_ranges():
+    from render import CONSOLE_LABEL, console_service
+    s = console_service("t1", 31101, "198.51.100.9", ["203.0.113.7/32"])
+    assert s["spec"]["type"] == "LoadBalancer" and s["spec"]["loadBalancerIP"] == "198.51.100.9"
+    assert s["spec"]["loadBalancerSourceRanges"] == ["203.0.113.7/32"]
+    assert s["spec"]["ports"] == [{"name": "http", "port": 9001, "targetPort": 8080}]
+    assert s["spec"]["selector"] == {CONSOLE_LABEL: "t1"}

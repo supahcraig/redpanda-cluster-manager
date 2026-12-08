@@ -20,8 +20,16 @@ rules:
     resources: ["deployments"]
     verbs: ["get", "list"]
   - apiGroups: ["cluster.redpanda.com"]
-    resources: ["redpandas"]
+    resources: ["redpandas", "consoles"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # Each cluster's Console can have a load balancer Service on the UI's address.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # rpk commands typed in the UI run inside a broker pod.
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

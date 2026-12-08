@@ -1,5 +1,8 @@
+import shlex
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -182,7 +185,18 @@ async def connection(cluster_id: int, request: Request, db: AsyncSession = Depen
     c = await load(db, cluster_id)
     status = await live_status(request, c)
     grafana = get_settings().grafana_url
-    return {"seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
+    engine = request.app.state.engine
+    ns, settings = render.namespace(c.name), engine.settings
+    found = await engine.kube.console(ns)
+    public = bool(settings.ui_allowed_cidr_list)
+    url = f"http://{found['address']}:{render.console_port(c.kafka_nodeport)}" if public and found["address"] else None
+    console = {
+        "url": url,
+        # internal: the install allows no outside address. starting: the load balancer has no address yet.
+        "state": "none" if not found["exists"] else "internal" if not public else "ready" if url else "starting",
+        "port_forward": f"kubectl -n {ns} port-forward svc/{render.CONSOLE_NAME} 8080:{render.CONSOLE_TARGET_PORT}",
+    }
+    return {"console": console, "seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
             "grafana_path": grafana, "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
 
 
@@ -199,3 +213,30 @@ async def resource(cluster_id: int, request: Request, db: AsyncSession = Depends
         applied.get("metadata", {}).pop("managedFields", None)
     return {"applied": applied is not None, "yaml": render.to_yaml(applied or rendered), "ignored_overrides": ignored,
             "chart_version": get_settings().chart_version, "storage_class": render.STORAGE_CLASS, **(await k.versions())}
+
+
+class RpkCommand(BaseModel):
+    command: str
+
+
+@router.post("/clusters/{cluster_id}/rpk")
+async def run_rpk(cluster_id: int, body: RpkCommand, request: Request, db: AsyncSession = Depends(get_db)):
+    """Run an rpk command inside one of the cluster's brokers, where rpk is already configured for it."""
+    c = await load(db, cluster_id)
+    if c.state != "running":
+        raise HTTPException(409, f"rpk needs a running cluster; this one is {c.state}")
+    try:
+        args = shlex.split(body.command)
+    except ValueError as e:
+        raise HTTPException(422, f"could not read the command: {e}")
+    if args and args[0] == "rpk":
+        args = args[1:]
+    if not args:
+        raise HTTPException(422, "type an rpk command, for example: cluster info")
+    status = await live_status(request, c)
+    broker = next((b.pod for b in status.brokers if b.ready), None)
+    if broker is None:
+        raise HTTPException(409, "no broker is ready to run the command")
+    engine = request.app.state.engine
+    code, output = await engine.kube.rpk(render.namespace(c.name), broker, args, engine.settings.rpk_timeout_s)
+    return {"command": "rpk " + shlex.join(args), "exit_code": code, "output": output, "broker": broker}

@@ -107,7 +107,7 @@ async def test_up_runs_the_operation_and_records_its_steps(client):
     c = (await client.get(f"/api/clusters/{cid}")).json()
     assert c["state"] == "running" and c["zone"] == "us-central1-c"
     op = (await client.get(f"/api/operations/{op_id}")).json()
-    assert op["kind"] == "bring up" and op["status"] == "done" and len(op["steps"]) == 5
+    assert op["kind"] == "bring up" and op["status"] == "done" and len(op["steps"]) == 6
     assert "capacity secured" in op["steps"][0]["output"] and op["steps"][0]["status"] == "done"
     ops = (await client.get(f"/api/clusters/{cid}/operations")).json()
     assert [o["id"] for o in ops] == [op_id] and "steps" not in ops[0]
@@ -246,3 +246,74 @@ async def test_delete_while_busy_is_409(client):
     cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
     await force_state(cid, "building")
     assert (await client.delete(f"/api/clusters/{cid}")).status_code == 409
+
+
+# --- rpk from the UI ---
+
+async def test_rpk_runs_in_the_first_ready_broker(client):
+    cid, _ = await up(client)
+    r = await client.post(f"/api/clusters/{cid}/rpk", json={"command": "topic list"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["command"] == "rpk topic list" and body["exit_code"] == 0 and body["broker"] == "redpanda-0"
+    assert client.app.state.engine.kube.calls[-1] == ("rpk", "cm-t1", "redpanda-0", ["topic", "list"])
+
+
+async def test_rpk_accepts_the_word_rpk_and_quoted_arguments(client):
+    cid, _ = await up(client)
+    await client.post(f"/api/clusters/{cid}/rpk", json={"command": "rpk topic create 'my topic' -p 3"})
+    assert client.app.state.engine.kube.calls[-1][3] == ["topic", "create", "my topic", "-p", "3"]
+
+
+async def test_rpk_reports_a_failing_command(client):
+    cid, _ = await up(client)
+    client.app.state.engine.kube.rpk_result = (1, "unknown command")
+    body = (await client.post(f"/api/clusters/{cid}/rpk", json={"command": "nonsense"})).json()
+    assert body["exit_code"] == 1 and body["output"] == "unknown command"
+
+
+async def test_rpk_needs_a_running_cluster(client):
+    cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
+    r = await client.post(f"/api/clusters/{cid}/rpk", json={"command": "cluster info"})
+    assert r.status_code == 409 and "running" in r.json()["detail"]
+
+
+async def test_rpk_refuses_an_empty_or_badly_quoted_command(client):
+    cid, _ = await up(client)
+    assert (await client.post(f"/api/clusters/{cid}/rpk", json={"command": "  "})).status_code == 422
+    assert (await client.post(f"/api/clusters/{cid}/rpk", json={"command": "rpk"})).status_code == 422
+    assert (await client.post(f"/api/clusters/{cid}/rpk", json={"command": "topic create 'x"})).status_code == 422
+
+
+# --- Console in the connection details ---
+
+async def test_connection_gives_a_port_forward_for_console_when_nothing_is_public(client):
+    cid, _ = await up(client)
+    console = (await client.get(f"/api/clusters/{cid}/connection")).json()["console"]
+    assert console["url"] is None and console["state"] == "internal"
+    assert "port-forward" in console["port_forward"] and "cm-t1" in console["port_forward"]
+
+
+async def test_connection_gives_the_console_url_once_its_address_is_assigned(client):
+    s = client.app.state.engine.settings
+    s.ui_address, s.ui_allowed_cidrs = "198.51.100.9", "203.0.113.7/32"
+    try:
+        cid, _ = await up(client)
+        kube = client.app.state.engine.kube
+        kube.console_address = None
+        console = (await client.get(f"/api/clusters/{cid}/connection")).json()["console"]
+        assert console["url"] is None and console["state"] == "starting"
+        kube.console_address = "198.51.100.9"
+        console = (await client.get(f"/api/clusters/{cid}/connection")).json()["console"]
+        assert console["url"] == "http://198.51.100.9:9000" and console["state"] == "ready"
+    finally:
+        s.ui_address, s.ui_allowed_cidrs = "", ""
+
+
+async def test_running_clusters_get_a_console_when_the_control_plane_starts(client):
+    from main import ensure_consoles
+    cid, _ = await up(client)
+    kube = client.app.state.engine.kube
+    kube.consoles.clear()                       # as for a cluster brought up before Console existed
+    await ensure_consoles(client.app.state.engine)
+    assert "cm-t1" in kube.consoles

@@ -135,7 +135,23 @@ This installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the str
 
 ### 4. Open the UI
 
-The UI is not exposed outside the cluster. Reach it with a port-forward; the first number is the port on your machine, and any free one will do.
+There are two ways. Neither adds a login: the UI has none.
+
+**A URL you can hand to someone (as the OMB rig does).** The UI and Grafana each get a load balancer with a reserved address, reachable only from the addresses you allow. Copy `terraform/platform/terraform.tfvars.example` to `terraform.tfvars` and set:
+
+```hcl
+ui_allow_my_ip   = true                # the address you run the apply from
+ui_allowed_cidrs = ["203.0.113.7/32"]  # anyone else who should reach it
+```
+
+Apply the platform step again (`terraform -chdir=terraform/platform init` first, since this adds a provider). It prints `ui_url` and `grafana_url`; `terraform -chdir=terraform/platform output` shows them again.
+
+- Whoever can reach the URL can create and delete machines. Allow single addresses (`/32`), not office or VPN ranges you do not control. A `/0` is refused.
+- If your own address changes you are locked out until you apply again from the new one.
+- The traffic is plain HTTP.
+- Grafana's `admin` password is generated at install: `kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d`.
+
+**A port-forward, with nothing exposed.** This is the default. The first number is the port on your machine, and any free one will do.
 
 ```sh
 $(terraform -chdir=terraform/install output -raw kubeconfig_command)
@@ -143,7 +159,7 @@ kubectl --context "$(terraform -chdir=terraform/install output -raw kube_context
   -n cluster-manager port-forward svc/cluster-manager 8650:80
 ```
 
-Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`.
+Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80`. The tunnel lasts while the command runs and has to be restarted after the laptop sleeps or the control plane is updated.
 
 ## Use it
 
@@ -216,6 +232,7 @@ The first real install is where these are settled; correct this list as they are
 - **A single local SSD** (disk count 1) with the striped storage class. `redpanda-gke` only ran 2 and 4.
 - **Clusters of 1 or 2 brokers.** No `default_topic_replications` is set unless you add it as a cluster property.
 - **How long a node pool takes** to create when capacity is there.
+- **The load balancers for the UI and Grafana.** Built from the OMB rig's pattern and checked only by rendering; not yet applied to a real install.
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 
 ## End-to-end checklist

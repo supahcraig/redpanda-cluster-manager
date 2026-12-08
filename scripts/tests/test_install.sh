@@ -77,6 +77,21 @@ out="$(helm template cm charts/cluster-manager 2>&1)"; has "chart: refuses to re
 out="$(helm template cm charts/cluster-manager --set image=example.test/cm:latest 2>&1)"; has "chart: refuses the latest tag" "latest"
 out="$(helm template cm charts/cluster-manager --set image=example.test/cm 2>&1)"; has "chart: refuses an image with no tag" "tag"
 
+# --- exposing the UI through a load balancer ---
+T=(helm template cm charts/cluster-manager --namespace cluster-manager --set image=example.test/cluster-manager:0.1.0)
+out="$("${T[@]}" 2>&1)"
+has "chart: the UI is not exposed unless asked" "type: ClusterIP"
+hasnt "chart: no load balancer unless asked" "LoadBalancer"
+out="$("${T[@]}" --set 'service.allowedCIDRs[0]=203.0.113.7/32' --set service.loadBalancerIP=198.51.100.9 2>&1)"
+has "chart: allowed ranges make the service a load balancer" "type: LoadBalancer"
+has "chart: the load balancer only admits the allowed ranges" "203.0.113.7/32"
+has "chart: the load balancer uses the reserved address" "loadBalancerIP: 198.51.100.9"
+out="$("${T[@]}" --set 'service.allowedCIDRs[0]=0.0.0.0/0' 2>&1)"
+has "chart: refuses to open the UI to every address" "0.0.0.0/0"
+grep -q 'ui_allowed_cidrs' terraform/platform/variables.tf && grep -q 'ui_allow_my_ip' terraform/platform/variables.tf && ok "platform: the UI's allowed ranges are settable" || bad "platform: no ui_allowed_cidrs / ui_allow_my_ip"
+grep -q 'output "ui_url"' terraform/platform/*.tf && grep -q 'output "grafana_url"' terraform/platform/*.tf && ok "platform: prints the UI and Grafana URLs" || bad "platform: no ui_url / grafana_url outputs"
+git check-ignore -q terraform/platform/terraform.tfvars && [ -f terraform/platform/terraform.tfvars.example ] && ok "platform: has an example tfvars, and the real one is ignored" || bad "platform: no terraform.tfvars.example"
+
 # --- the example settings file ---
 out="$(GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/install" plan -input=false -refresh=false -lock=false -no-color -var-file="$ROOT/terraform/install/terraform.tfvars.example" 2>&1)"
 has "the example tfvars plans as written" "Plan:"

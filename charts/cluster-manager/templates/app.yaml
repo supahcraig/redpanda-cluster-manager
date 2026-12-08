@@ -84,6 +84,22 @@ metadata:
   name: cluster-manager
   namespace: {{ .Release.Namespace }}
 spec:
+  {{- if .Values.service.allowedCIDRs }}
+  {{- range .Values.service.allowedCIDRs }}
+  {{- if hasSuffix "/0" . }}
+  {{- fail (printf "service.allowedCIDRs must not contain %s: the UI has no login, so it is never opened to every address" .) }}
+  {{- end }}
+  {{- end }}
+  # Reachable from outside the cluster, but only from these ranges. The UI has no login: this list is its access control.
+  type: LoadBalancer
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.service.allowedCIDRs | nindent 4 }}
+  {{- with .Values.service.loadBalancerIP }}
+  loadBalancerIP: {{ . }}
+  {{- end }}
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
   selector:
     app: cluster-manager
   ports:

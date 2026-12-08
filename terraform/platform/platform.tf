@@ -28,6 +28,17 @@ resource "helm_release" "kube_prometheus_stack" {
         podMonitorSelectorNilUsesHelmValues     = false
       }
     }
+    grafana = {
+      service = local.exposed ? {
+        type                     = "LoadBalancer"
+        loadBalancerIP           = google_compute_address.grafana[0].address
+        loadBalancerSourceRanges = local.ui_cidrs
+        } : {
+        type                     = "ClusterIP"
+        loadBalancerIP           = ""
+        loadBalancerSourceRanges = []
+      }
+    }
   })]
 }
 
@@ -117,6 +128,10 @@ resource "helm_release" "cluster_manager" {
   values = [yamlencode({
     image             = var.image
     gcpServiceAccount = local.install.control_plane_service_account
+    service = {
+      allowedCIDRs   = local.ui_cidrs
+      loadBalancerIP = local.exposed ? google_compute_address.ui[0].address : ""
+    }
     settings = {
       CM_PROJECT_ID            = local.install.project_id
       CM_REGION                = local.install.region
@@ -129,6 +144,7 @@ resource "helm_release" "cluster_manager" {
       CM_REDPANDA_VERSIONS     = join(",", var.redpanda_versions)
       CM_DEFAULT_CLIENT_CIDRS  = join(",", local.install.default_client_cidrs)
       CM_CHART_VERSION         = var.operator_chart_version
+      CM_GRAFANA_URL           = local.grafana_url
     }
   })]
 

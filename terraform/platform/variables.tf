@@ -40,3 +40,20 @@ variable "lvm_device_pattern" {
   type        = string
   default     = "/dev/nvme0n*"
 }
+
+variable "ui_allowed_cidrs" {
+  description = "Ranges allowed to reach the UI and Grafana through load balancers. Empty (with ui_allow_my_ip false) keeps both inside the cluster, reached by kubectl port-forward. The UI has no login: this list is its access control."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for c in var.ui_allowed_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
+    error_message = "ui_allowed_cidrs must be CIDR ranges, and none may be a /0: the UI has no login, so it is never opened to every address."
+  }
+}
+
+variable "ui_allow_my_ip" {
+  description = "Also allow the public address this apply is run from, looked up at https://ipv4.icanhazip.com as the OMB rig does. Apply again after your address changes."
+  type        = bool
+  default     = false
+}

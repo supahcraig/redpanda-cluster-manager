@@ -7,6 +7,12 @@ gcpServiceAccount: ""
 # CM_* environment variables. terraform/platform fills these from the install's outputs.
 settings: {}
 
+# Leave allowedCIDRs empty to keep the UI inside the cluster (reached by kubectl port-forward).
+# Set it to put the UI on a load balancer that only these ranges can reach. The UI has no login.
+service:
+  allowedCIDRs: []
+  loadBalancerIP: ""
+
 storage: 5Gi
 
 resources:

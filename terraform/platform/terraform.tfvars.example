@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (which git ignores). Everything here is optional.
+
+# The control plane image, so it need not be passed with -var each time.
+# image = "us-central1-docker.pkg.dev/your-project-id/cluster-manager/cluster-manager:0.1.0"
+
+# Put the UI and Grafana on load balancers, reachable only from these addresses.
+# With neither set, both stay inside the cluster and are reached by kubectl port-forward.
+# The UI has no login: whoever can reach it can create and delete machines.
+# ui_allow_my_ip   = true              # the address this apply is run from
+# ui_allowed_cidrs = ["203.0.113.7/32"] # anyone else you hand the URL to

@@ -1,4 +1,5 @@
 """SQLite through SQLAlchemy's async engine. Tests replace SessionLocal."""
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from config import get_settings
@@ -13,6 +14,18 @@ async def init_db():
     if SessionLocal is not None:
         return
     _engine = create_async_engine(f"sqlite+aiosqlite:///{get_settings().db_path}")
+
+    # The default journal lets one reader block a writer (and the reverse) until SQLite gives up after 5 s
+    # with "database is locked". The UI polls while operations write, so: write-ahead logging, where readers
+    # and the writer do not block each other, and a long wait before giving up on another writer.
+    @event.listens_for(_engine.sync_engine, "connect")
+    def _pragmas(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.close()
+
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     SessionLocal = async_sessionmaker(_engine, expire_on_commit=False)

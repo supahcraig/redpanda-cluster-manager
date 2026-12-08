@@ -155,3 +155,85 @@ async def test_context_carries_the_definition_and_can_save_the_zone(cid):
     assert seen["name"] == "t1" and seen["port"] == 31100 and seen["kube"] is engine.kube and seen["tf"] is engine.terraform
     async with database.SessionLocal() as db:
         assert (await db.get(Cluster, cid)).zone == "us-central1-f"
+
+
+# --- the database being briefly unavailable (first seen on a real install: "database is locked") ---
+
+class FlakyMaker:
+    """Stands in for database.SessionLocal: the next `failures` commits raise as SQLite does when it is locked."""
+
+    def __init__(self, real, failures=0, slow_s=0.0):
+        self.real, self.failures, self.slow_s, self.in_commit = real, failures, slow_s, asyncio.Event()
+
+    def __call__(self):
+        import sqlite3
+        from sqlalchemy.exc import OperationalError
+        session, maker = self.real(), self
+        commit = session.commit
+
+        async def flaky_commit():
+            if maker.failures > 0:
+                maker.failures -= 1
+                await session.rollback()
+                raise OperationalError("COMMIT", {}, sqlite3.OperationalError("database is locked"))
+            if maker.slow_s:
+                maker.in_commit.set()
+                await asyncio.sleep(maker.slow_s)
+            await commit()
+
+        session.commit = flaky_commit
+        return session
+
+
+async def test_a_locked_database_does_not_strand_the_operation(cid, sessions):
+    engine = Engine(FakeKube(), FakeTerraform(), Settings(), flush_s=0.01, write_retry_s=0.001)
+
+    async def fails(ctx):
+        ctx.emit("tried every zone")
+        database.SessionLocal.failures = 4          # the database locks as the step ends
+        raise RuntimeError("no capacity")
+
+    engine.register("bring up", lambda c: [StepDef("reserve", fails)], "building", "running")
+    op = await engine.start(cid, "bring up")
+    database.SessionLocal = FlakyMaker(sessions)
+    await engine.wait(op.id)
+    database.SessionLocal = sessions
+    op, steps, cluster = await rows(op.id)
+    assert (op.status, cluster.state, steps[0].status) == ("failed", "failed", "failed")
+    assert "tried every zone" in steps[0].output and "FAILED: no capacity" in steps[0].output
+
+
+async def test_output_being_written_as_the_step_ends_is_not_lost(cid, sessions):
+    engine = make_engine()
+    flaky = FlakyMaker(sessions, slow_s=0.05)
+
+    async def step(ctx):
+        database.SessionLocal = flaky
+        ctx.emit("line written while the step ends")
+        await flaky.in_commit.wait()                # a flush is now mid-commit; the step returns under it
+
+    engine.register("bring up", lambda c: [StepDef("reserve", step)], "building", "running")
+    op = await engine.start(cid, "bring up")
+    await engine.wait(op.id)
+    database.SessionLocal = sessions
+    op, steps, _ = await rows(op.id)
+    assert op.status == "done"
+    assert "line written while the step ends" in steps[0].output
+
+
+async def test_the_database_file_allows_reads_during_writes(tmp_path, monkeypatch):
+    import config
+    monkeypatch.setenv("CM_DB_PATH", str(tmp_path / "t.db"))
+    config.get_settings.cache_clear() if hasattr(config.get_settings, "cache_clear") else None
+    monkeypatch.setattr(database, "SessionLocal", None)
+    monkeypatch.setattr(database, "_engine", None)
+    await database.init_db()
+    try:
+        async with database._engine.connect() as conn:
+            mode = (await conn.exec_driver_sql("PRAGMA journal_mode")).scalar()
+            busy = (await conn.exec_driver_sql("PRAGMA busy_timeout")).scalar()
+        assert mode == "wal"
+        assert busy >= 30000
+    finally:
+        await database._engine.dispose()
+        config.get_settings.cache_clear() if hasattr(config.get_settings, "cache_clear") else None

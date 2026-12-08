@@ -9,12 +9,31 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import OperationalError
 
 import database
 from models import BUSY_STATES, Cluster, Operation, Step, now
 from schemas import ClusterDefinition
 
 logger = logging.getLogger(__name__)
+
+
+async def write(fn, tries=60, retry_s=1.0):
+    """Run fn(db) and commit, trying again while SQLite reports itself locked or busy.
+
+    A write that gives up here strands an operation as "running", so it waits out a busy database.
+    """
+    for attempt in range(tries):
+        try:
+            async with database.SessionLocal() as db:
+                result = await fn(db)
+                await db.commit()
+                return result
+        except OperationalError:
+            if attempt == tries - 1:
+                raise
+            logger.warning("database busy; write retried (attempt %s)", attempt + 1)
+            await asyncio.sleep(retry_s)
 
 
 class Busy(Exception):
@@ -41,18 +60,21 @@ class Ctx:
     kube: object
     terraform: object
     settings: object
+    write_retry_s: float = 1.0
 
     async def save_zone(self, zone):
         """Record the zone that was actually secured."""
         self.zone = zone
-        async with database.SessionLocal() as db:
+
+        async def save(db):
             (await db.get(Cluster, self.cluster_id)).zone = zone
-            await db.commit()
+        await write(save, retry_s=self.write_retry_s)
 
 
 class Engine:
-    def __init__(self, kube, terraform, settings, flush_s=0.5):
+    def __init__(self, kube, terraform, settings, flush_s=0.5, write_retry_s=1.0):
         self.kube, self.terraform, self.settings, self.flush_s = kube, terraform, settings, flush_s
+        self.write_retry_s = write_retry_s
         self._kinds, self._tasks, self.lock = {}, {}, asyncio.Lock()
 
     def register(self, kind, build, running_state, done_state):
@@ -136,7 +158,8 @@ class Engine:
                 todo = [(row.id, steps[row.idx]) for row in rows if row.status != "done"]
                 ctx = Ctx(cluster_id=cluster_id, definition=ClusterDefinition(**cluster.definition),
                           nodeport=cluster.kafka_nodeport, zone=cluster.zone, emit=lambda line: None,
-                          kube=self.kube, terraform=self.terraform, settings=self.settings)
+                          kube=self.kube, terraform=self.terraform, settings=self.settings,
+                          write_retry_s=self.write_retry_s)
             for step_id, step in todo:
                 error = await self._run_step(step_id, step, ctx)
                 if error is not None:
@@ -148,26 +171,38 @@ class Engine:
             await self._finish(op_id, cluster_id, "failed", "failed", f"internal error: {e}")
 
     async def _run_step(self, step_id, step, ctx):
-        buffer = []
+        buffer, stop = [], asyncio.Event()
         ctx.emit = buffer.append
 
         async def flush():
             if not buffer:
                 return
-            lines, buffer[:] = list(buffer), []
-            async with database.SessionLocal() as db:
-                row = await db.get(Step, step_id)
-                row.output += "".join(f"{line}\n" for line in lines)
-                await db.commit()
+            count = len(buffer)                      # lines leave the buffer only once they are saved
+            text = "".join(f"{line}\n" for line in buffer[:count])
+
+            async def append(db):
+                (await db.get(Step, step_id)).output += text
+            await write(append, retry_s=self.write_retry_s)
+            del buffer[:count]
 
         async def flusher():
-            while True:
-                await asyncio.sleep(self.flush_s)
-                await flush()
+            # Stopped by the event, never cancelled: a cancel landing mid-write would drop the lines in hand.
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), self.flush_s)
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    await flush()
+                except OperationalError:
+                    logger.warning("step output could not be saved yet; it is kept and tried again")
 
-        async with database.SessionLocal() as db:
-            (await db.get(Step, step_id)).status = "running"
-            await db.commit()
+        async def set_status(status):
+            async def save(db):
+                (await db.get(Step, step_id)).status = status
+            await write(save, retry_s=self.write_retry_s)
+
+        await set_status("running")
         ticker = asyncio.create_task(flusher())
         error = None
         try:
@@ -176,16 +211,14 @@ class Engine:
             error = str(e) or e.__class__.__name__
             buffer.append(f"FAILED: {error}")
         finally:
-            ticker.cancel()
+            stop.set()
             await asyncio.gather(ticker, return_exceptions=True)
         await flush()
-        async with database.SessionLocal() as db:
-            (await db.get(Step, step_id)).status = "failed" if error else "done"
-            await db.commit()
+        await set_status("failed" if error else "done")
         return error
 
     async def _finish(self, op_id, cluster_id, status, cluster_state, error):
-        async with database.SessionLocal() as db:
+        async def finish(db):
             op = await db.get(Operation, op_id)
             op.status, op.error, op.finished_at = status, error, now()
             cluster = await db.get(Cluster, cluster_id)
@@ -196,4 +229,4 @@ class Engine:
                 await db.delete(cluster)
             else:
                 cluster.state = cluster_state
-            await db.commit()
+        await write(finish, retry_s=self.write_retry_s)

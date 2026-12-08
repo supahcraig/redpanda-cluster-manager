@@ -53,9 +53,34 @@ resource "google_service_account_iam_member" "workload_identity" {
 locals {
   control_plane_roles = [
     "roles/container.clusterAdmin",   # node pools of the host cluster
-    "roles/compute.instanceAdmin.v1", # capacity reservations
+    "roles/compute.instanceAdmin.v1", # reads reservations and instances; creating reservations is the custom role below
     "roles/compute.securityAdmin",    # firewall rules
   ]
+}
+
+# No predefined role short of roles/compute.admin lets an account create a
+# reservation: roles/compute.instanceAdmin.v1 only reads them (checked with
+# `gcloud iam roles describe` on 2026-12-08, after the first real bring-up was
+# refused compute.reservations.create). This role holds just the reservation
+# permissions.
+resource "google_project_iam_custom_role" "reservations" {
+  role_id     = "${replace(var.name, "-", "_")}_reservations"
+  title       = "Cluster manager: capacity reservations"
+  description = "Create, change and delete the capacity reservations of Redpanda clusters."
+  permissions = [
+    "compute.reservations.create",
+    "compute.reservations.delete",
+    "compute.reservations.get",
+    "compute.reservations.list",
+    "compute.reservations.resize",
+    "compute.reservations.update",
+  ]
+}
+
+resource "google_project_iam_member" "control_plane_reservations" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.reservations.id
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
 resource "google_project_iam_member" "control_plane" {

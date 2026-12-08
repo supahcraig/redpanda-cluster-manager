@@ -208,7 +208,7 @@ The image and its Artifact Registry repository stay; delete them there if you no
 
 The first real install is where these are settled; correct this list as they are.
 
-- **The control plane's IAM roles.** `terraform/install/iam.tf` grants `roles/container.clusterAdmin`, `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, the use of the node service account, and object access to the state bucket. Whether these are enough, and whether any is broader than needed, is unconfirmed. A missing permission shows as a failed "Reserve capacity and create nodes" step with the API's 403 message.
+- **The control plane's IAM roles.** `terraform/install/iam.tf` grants `roles/container.clusterAdmin`, `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, a custom role holding the reservation permissions, the use of the node service account, and object access to the state bucket. The first real bring-up (2026-12-08) was refused `compute.reservations.create`, which is why the custom role exists. Whether the rest is enough, and whether any is broader than needed, is still unconfirmed. A missing permission shows as a failed "Reserve capacity and create nodes" step with the API's 403 message; after granting it, apply `terraform/install` again and press Retry.
 - **Recovery after a hard kill**: releasing a stale state lock and adopting a half-created node pool are tested only against a stand-in for Terraform.
 - **Terraform inside the pod**: authentication through Workload Identity, the provider copy in the image, and state in the bucket.
 - **One operator managing several namespaces**, as Redpanda's documentation describes for cluster scope.

@@ -33,6 +33,9 @@ for want in google_container_cluster.host google_container_node_pool.system goog
 done
 hasnt "the control plane is not a project owner or editor" 'roles/owner'
 hasnt "the control plane is not a project editor" 'roles/editor'
+has "the control plane may create reservations" "compute.reservations.create"
+has "the control plane may delete reservations" "compute.reservations.delete"
+hasnt "the control plane is not a compute admin" 'roles/compute.admin'
 
 out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'default_client_cidrs=["10.1.0.0/33"]')"
 has "refuses a default client range that is not a CIDR" "default_client_cidrs"

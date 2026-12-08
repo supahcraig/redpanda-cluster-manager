@@ -111,8 +111,9 @@ cp terraform/install/terraform.tfvars.example terraform/install/terraform.tfvars
 | `vpc_id` | An existing VPC, for example the OMB rig's |
 | `reserved_cidrs` | Ranges already used in that VPC, which the new ranges must avoid |
 | `default_client_cidrs` | Who will connect (for OMB, its node and pod ranges); pre-fills each new cluster's client ranges |
+| `subnet_cidr`, `pods_cidr`, `services_cidr` | Optional. The ranges the install builds into; set them to place it in specific ranges |
 
-The defaults take `10.3.0.0/16` (nodes), `10.76.0.0/16` (pods) and `10.77.0.0/20` (services). The plan stops if they overlap each other or anything in `reserved_cidrs`.
+Left unset, the ranges are `10.3.0.0/16` (nodes), `10.76.0.0/16` (pods) and `10.77.0.0/20` (services). The plan stops if they overlap each other or anything in `reserved_cidrs`.
 
 ```sh
 terraform -chdir=terraform/install init

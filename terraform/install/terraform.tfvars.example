@@ -18,3 +18,11 @@ create_vpc = true
 # vpc_id               = "projects/your-project-id/global/networks/your-vpc"
 # reserved_cidrs       = ["10.1.0.0/16", "10.68.0.0/14"] # ranges already used in that VPC
 # default_client_cidrs = ["10.1.0.0/16", "10.68.0.0/14"] # who will connect: pre-fills each new cluster's client ranges
+
+# --- Address ranges (optional) ---
+
+# The install adds one subnet with these three ranges, in a new VPC or an existing one.
+# These are the defaults; uncomment to change. The plan stops if they overlap each other or reserved_cidrs.
+# subnet_cidr   = "10.3.0.0/16"  # node IPs: the host's system nodes and every broker machine
+# pods_cidr     = "10.76.0.0/16" # pod IPs, brokers included; each node takes a /24, so a /16 holds 256 nodes
+# services_cidr = "10.77.0.0/20" # Kubernetes service IPs

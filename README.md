@@ -94,6 +94,8 @@ docker push $IMAGE
 
 The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>:<tag>`. Use a new tag whenever you rebuild; `latest` is refused.
 
+Steps 2 and 3 are two separate Terraform runs: the first builds the host cluster in Google Cloud, the second installs software into it. Once `terraform.tfvars` is written (step 2), `make install IMAGE=$IMAGE` runs both in order, asking before each.
+
 ### 2. Create the host cluster
 
 Copy the example and fill it in. `terraform.tfvars` is ignored by git, so your project ID stays out of the repo.

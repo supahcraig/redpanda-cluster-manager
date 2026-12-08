@@ -9,3 +9,5 @@ frontend/build/
 backend/static/
 work/
 *.db
+*.tfvars
+*.tfvars.json

@@ -96,21 +96,21 @@ The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>:<tag>`. U
 
 ### 2. Create the host cluster
 
-Write `terraform/install/terraform.tfvars` (it is not tracked by git):
+Copy the example and fill it in. `terraform.tfvars` is ignored by git, so your project ID stays out of the repo.
 
-```hcl
-project_id = "<project>"
-region     = "us-central1"
-zone       = "us-central1-a"                                  # host control plane and system nodes
-zones      = ["us-central1-c", "us-central1-a", "us-central1-b", "us-central1-f"]   # where clusters may go; "any zone" tries them in this order
-
-# Either an existing VPC (for example the OMB rig's)...
-vpc_id               = "projects/<project>/global/networks/<vpc>"
-reserved_cidrs       = ["10.1.0.0/16", "10.68.0.0/14"]        # ranges already used in that VPC
-default_client_cidrs = ["10.1.0.0/16", "10.68.0.0/14"]        # who will connect: pre-fills each new cluster's client ranges
-# ...or a VPC of its own:
-# create_vpc = true
+```sh
+cp terraform/install/terraform.tfvars.example terraform/install/terraform.tfvars
 ```
+
+| Setting | What to put |
+|---|---|
+| `project_id`, `region` | The project and the one region this install manages |
+| `zone` | Zone of the host cluster's control plane and system nodes |
+| `zones` | Zones a Redpanda cluster may go in; "any zone" tries them in this order |
+| `create_vpc = true` | A VPC of its own. Or remove it and set the three below |
+| `vpc_id` | An existing VPC, for example the OMB rig's |
+| `reserved_cidrs` | Ranges already used in that VPC, which the new ranges must avoid |
+| `default_client_cidrs` | Who will connect (for OMB, its node and pod ranges); pre-fills each new cluster's client ranges |
 
 The defaults take `10.3.0.0/16` (nodes), `10.76.0.0/16` (pods) and `10.77.0.0/20` (services). The plan stops if they overlap each other or anything in `reserved_cidrs`.
 

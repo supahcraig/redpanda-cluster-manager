@@ -74,6 +74,13 @@ out="$(helm template cm charts/cluster-manager 2>&1)"; has "chart: refuses to re
 out="$(helm template cm charts/cluster-manager --set image=example.test/cm:latest 2>&1)"; has "chart: refuses the latest tag" "latest"
 out="$(helm template cm charts/cluster-manager --set image=example.test/cm 2>&1)"; has "chart: refuses an image with no tag" "tag"
 
+# --- the example settings file ---
+out="$(GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/install" plan -input=false -refresh=false -lock=false -no-color -var-file="$ROOT/terraform/install/terraform.tfvars.example" 2>&1)"
+has "the example tfvars plans as written" "Plan:"
+git check-ignore -q terraform/install/terraform.tfvars && ok "terraform.tfvars is ignored by git" || bad "terraform.tfvars is not ignored by git"
+git check-ignore -q terraform/install/terraform.tfvars.example && bad "the example tfvars is ignored by git" || ok "the example tfvars is tracked"
+grep -q -E '[a-z]+-[0-9]{6}' terraform/install/terraform.tfvars.example 2>/dev/null && bad "the example tfvars looks like it holds a real project id" || ok "the example tfvars holds placeholders"
+
 # --- everything pinned ---
 if grep -rn -E 'version\s*=\s*"(~>|>=|>|\^)' terraform/*/versions.tf | grep -v required_version; then bad "a provider version is not exact"; else ok "provider versions are exact"; fi
 if grep -rn -i -E ':latest|"latest"' Dockerfile charts terraform --include='*.tf' --include='*.yaml' --include=Dockerfile | grep -v -E 'validation|error_message|fail |hasSuffix|must not|not be|condition'; then bad "something uses latest"; else ok "nothing uses latest"; fi

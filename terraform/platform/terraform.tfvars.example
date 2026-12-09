@@ -7,5 +7,5 @@ image_repository = "us-central1-docker.pkg.dev/your-project-id/cluster-manager/c
 # Put the UI and Grafana on load balancers, reachable only from these addresses.
 # With neither set, both stay inside the cluster and are reached by kubectl port-forward.
 # The UI has no login: whoever can reach it can create and delete machines.
-# ui_allow_my_ip   = true              # the address this apply is run from
+# ui_allow_my_ip = true # the address this apply is run from
 # ui_allowed_cidrs = ["203.0.113.7/32"] # anyone else you hand the URL to

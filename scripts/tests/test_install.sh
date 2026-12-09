@@ -12,8 +12,9 @@ bad() { echo "FAIL $1"; failures=$((failures + 1)); }
 
 cp VERSION "$WORK/VERSION" 2>/dev/null
 for tree in install platform; do
-  terraform -chdir=terraform/$tree fmt -check >/dev/null 2>&1 && ok "$tree: fmt" || bad "$tree: terraform fmt -check"
-  mkdir -p "$WORK/terraform/$tree" && cp terraform/$tree/*.tf "$WORK/terraform/$tree/"
+  # Checked on the copies, so your own terraform.tfvars (which git ignores) cannot fail it.
+  mkdir -p "$WORK/terraform/$tree" && cp terraform/$tree/*.tf terraform/$tree/*.example "$WORK/terraform/$tree/"
+  terraform -chdir="$WORK/terraform/$tree" fmt -check >/dev/null 2>&1 && ok "$tree: fmt" || bad "$tree: terraform fmt -check"
   terraform -chdir="$WORK/terraform/$tree" init -backend=false -input=false >/dev/null 2>&1 || bad "$tree: terraform init"
   terraform -chdir="$WORK/terraform/$tree" validate >/dev/null 2>&1 && ok "$tree: validate" || bad "$tree: terraform validate: $(terraform -chdir="$WORK/terraform/$tree" validate -no-color 2>&1 | head -8)"
 done

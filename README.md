@@ -199,7 +199,15 @@ To change a cluster: bring it down, edit the definition, bring it up.
 
 ## Tear it down
 
-Do these in order. Skipping the first leaves broker machines running that Terraform on your laptop does not know about.
+Delete every cluster in the UI and wait for each delete to finish. Then:
+
+```sh
+make uninstall
+```
+
+This checks that no Redpanda cluster still has a node pool or a reservation and stops if one does, since broker machines are not known to the Terraform on your laptop. It then removes the platform, empties the state bucket and removes the host cluster. Each destroy shows its plan and asks first. If the VPC was OMB's, OMB can be torn down afterwards, not before.
+
+The same thing by hand, in order:
 
 1. **Delete every cluster in the UI**, and wait for each delete to finish.
 2. **Confirm nothing of theirs is left.** Each of these should show nothing starting with `cm-` except the host's own (`cm-host...`):

@@ -1,6 +1,6 @@
 PY := .venv/bin/python
 
-.PHONY: test backend-test render-check install install-infra image push deploy check-image local
+.PHONY: test backend-test render-check install uninstall install-infra image push deploy check-image local
 backend-test:
 	$(PY) -m pytest -q
 
@@ -15,6 +15,7 @@ frontend-test:
 
 install-test:
 	scripts/tests/test_install.sh
+	scripts/tests/test_uninstall.sh
 
 test: backend-test render-check terraform-test frontend-test install-test
 	@echo "all offline checks passed"
@@ -50,6 +51,10 @@ install-infra:
 	terraform -chdir=terraform/install apply
 
 install: check-image install-infra deploy
+
+# The reverse of install. Refuses while any Redpanda cluster still has machines.
+uninstall:
+	scripts/uninstall.sh
 
 # The whole UI against stand-ins for Terraform and Kubernetes. Touches no cloud and no cluster.
 local:

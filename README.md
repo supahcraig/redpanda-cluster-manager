@@ -73,28 +73,27 @@ This runs the real UI and backend against stand-ins for Terraform and Kubernetes
 
 You need: `gcloud` logged in to the project, Terraform 1.7 or later, Helm, Docker, and a registry the project's nodes can pull from (Artifact Registry in the same project works).
 
-### 1. Build and push the image
+### 1. Say where the image is stored
 
-The control plane runs as a container in the host cluster, so it has to be built and stored somewhere the cluster can pull it from. `IMAGE` is the full name of that container image: the registry it is stored in, then a name, then a version tag. You choose it here and give the same value to step 3.
-
-With Artifact Registry in the same project (the install lets the cluster's nodes read from it), one-time setup:
+The control plane runs as a container in the host cluster, so its image has to be stored somewhere the cluster can pull it from. With Artifact Registry in the same project (the install lets the cluster's nodes read from it), one-time setup:
 
 ```sh
 gcloud artifacts repositories create cluster-manager --repository-format=docker --location=us-central1
 gcloud auth configure-docker us-central1-docker.pkg.dev
+cp terraform/platform/terraform.tfvars.example terraform/platform/terraform.tfvars
 ```
 
-Then build and push:
+In `terraform/platform/terraform.tfvars`, set `image_repository` to that place, without a tag:
 
-```sh
-IMAGE=us-central1-docker.pkg.dev/$GOOGLE_PROJECT/cluster-manager/cluster-manager:0.1.0
-make image IMAGE=$IMAGE
-docker push $IMAGE
+```hcl
+image_repository = "us-central1-docker.pkg.dev/<project>/cluster-manager/cluster-manager"
 ```
 
-The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>:<tag>`. Use a new tag whenever you rebuild; `latest` is refused.
+The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>`. The file is ignored by git.
 
-Steps 2 and 3 are two separate Terraform runs: the first builds the host cluster in Google Cloud, the second installs software into it. Once `terraform.tfvars` is written (step 2), `make install IMAGE=$IMAGE` runs both in order, asking before each.
+The tag is not set here. It is the version in the `VERSION` file at the top of the repo, and the build, the push and the apply all read it from there.
+
+Steps 2 and 3 are two separate Terraform runs: the first builds the host cluster in Google Cloud, the second installs software into it. Once both `terraform.tfvars` files are written, `make install` runs steps 2 and 3 in order, asking before each apply.
 
 ### 2. Create the host cluster
 
@@ -127,24 +126,35 @@ This creates a subnet, router and NAT, the host cluster (`cm-host`) with a two-n
 ### 3. Install the platform and the control plane
 
 ```sh
-terraform -chdir=terraform/platform init
-terraform -chdir=terraform/platform apply -var image=$IMAGE
+make deploy
 ```
 
-This installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the striped XFS storage class, the Redpanda Operator (cluster scope) and the control plane.
+This builds the image at the version in `VERSION`, pushes it, and applies the platform step with that same version. The apply shows its plan and asks before changing anything. It installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the striped XFS storage class, the Redpanda Operator (cluster scope) and the control plane.
+
+### Deploy a change
+
+Change the version in `VERSION` to one not used before, then:
+
+```sh
+make deploy
+```
+
+The version has to change: the cluster does not pull a tag it already has, so pushing new code under an old version changes nothing. `latest` is refused. Clusters and their Terraform state are not affected by a deploy; an operation that is running when the control plane restarts is marked failed and can be retried.
+
+`make image` and `make push` do the build and the push alone. Without `make`, `terraform -chdir=terraform/platform apply` uses the same repository and version.
 
 ### 4. Open the UI
 
 There are two ways. Neither adds a login: the UI has none.
 
-**A URL you can hand to someone (as the OMB rig does).** The UI and Grafana each get a load balancer with a reserved address, reachable only from the addresses you allow. Copy `terraform/platform/terraform.tfvars.example` to `terraform.tfvars` and set:
+**A URL you can hand to someone (as the OMB rig does).** The UI and Grafana each get a load balancer with a reserved address, reachable only from the addresses you allow. In `terraform/platform/terraform.tfvars`, set:
 
 ```hcl
 ui_allow_my_ip   = true                # the address you run the apply from
 ui_allowed_cidrs = ["203.0.113.7/32"]  # anyone else who should reach it
 ```
 
-Apply the platform step again (`terraform -chdir=terraform/platform init` first, since this adds a provider). It prints `ui_url` and `grafana_url`; `terraform -chdir=terraform/platform output` shows them again.
+Apply the platform step again (`terraform -chdir=terraform/platform apply`, or `make deploy`). It prints `ui_url` and `grafana_url`; `terraform -chdir=terraform/platform output` shows them again.
 
 - Whoever can reach the URL can create and delete machines. Allow single addresses (`/32`), not office or VPN ranges you do not control. A `/0` is refused.
 - If your own address changes you are locked out until you apply again from the new one.
@@ -203,7 +213,7 @@ Do these in order. Skipping the first leaves broker machines running that Terraf
 3. **Remove the platform and control plane:**
 
    ```sh
-   terraform -chdir=terraform/platform destroy -var image=$IMAGE
+   terraform -chdir=terraform/platform destroy
    ```
 
 4. **Empty the state bucket.** Each deleted cluster leaves an empty state object behind and the bucket keeps old versions, so the next step is expected to refuse to delete it until it is emptied. Do this only after step 2 is clean: these objects are the only record of what each cluster created.

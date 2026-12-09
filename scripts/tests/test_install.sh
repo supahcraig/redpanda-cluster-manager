@@ -10,16 +10,17 @@ failures=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; failures=$((failures + 1)); }
 
+cp VERSION "$WORK/VERSION" 2>/dev/null
 for tree in install platform; do
   terraform -chdir=terraform/$tree fmt -check >/dev/null 2>&1 && ok "$tree: fmt" || bad "$tree: terraform fmt -check"
-  mkdir -p "$WORK/$tree" && cp terraform/$tree/*.tf "$WORK/$tree/"
-  terraform -chdir="$WORK/$tree" init -backend=false -input=false >/dev/null 2>&1 || bad "$tree: terraform init"
-  terraform -chdir="$WORK/$tree" validate >/dev/null 2>&1 && ok "$tree: validate" || bad "$tree: terraform validate: $(terraform -chdir="$WORK/$tree" validate -no-color 2>&1 | head -8)"
+  mkdir -p "$WORK/terraform/$tree" && cp terraform/$tree/*.tf "$WORK/terraform/$tree/"
+  terraform -chdir="$WORK/terraform/$tree" init -backend=false -input=false >/dev/null 2>&1 || bad "$tree: terraform init"
+  terraform -chdir="$WORK/terraform/$tree" validate >/dev/null 2>&1 && ok "$tree: validate" || bad "$tree: terraform validate: $(terraform -chdir="$WORK/terraform/$tree" validate -no-color 2>&1 | head -8)"
 done
 
 # --- install: what it plans, and what it refuses ---
 BASE=(-var project_id=p -var region=us-central1 -var zone=us-central1-a -var 'zones=["us-central1-a","us-central1-c"]')
-plan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/install" plan -input=false -refresh=false -lock=false -no-color "${BASE[@]}" "$@" 2>&1; }
+plan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/terraform/install" plan -input=false -refresh=false -lock=false -no-color "${BASE[@]}" "$@" 2>&1; }
 has() { case "$out" in *"$2"*) ok "$1";; *) bad "$1 (wanted \"$2\"): $(echo "$out" | grep -E 'Error|Plan:' | head -4)";; esac; }
 hasnt() { case "$out" in *"$2"*) bad "$1 (found \"$2\")";; *) ok "$1";; esac; }
 
@@ -58,6 +59,30 @@ has "refuses an empty zone list" "zones"
 # --- platform: the control plane image must be pinned ---
 grep -q 'latest' terraform/platform/variables.tf && ok "platform: has a check against latest" || bad "platform: no check against an unpinned image"
 
+# --- one version, read by the build, the push and the apply ---
+V="$(cat VERSION 2>/dev/null)"
+[[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ok "VERSION holds an exact version ($V)" || bad "VERSION is missing or not x.y.z"
+grep -q 'variable "image_repository"' terraform/platform/variables.tf && grep -q 'variable "image_tag"' terraform/platform/variables.tf && ok "platform: takes the image repository and tag separately" || bad "platform: no image_repository / image_tag"
+grep -q 'variable "image"' terraform/platform/variables.tf && bad "platform: still takes a whole image name" || ok "platform: no whole-image variable"
+grep -q 'VERSION' terraform/platform/*.tf && ok "platform: the tag defaults to VERSION" || bad "platform: the tag does not default to VERSION"
+pplan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/terraform/platform" plan -input=false -refresh=false -lock=false -no-color "$@" 2>&1; }
+out="$(pplan -var image_repository=example.test/cm:0.1.0)"; has "platform: refuses a repository that carries a tag" "image_repository"
+out="$(pplan -var image_repository=example.test/cm -var image_tag=latest)"; has "platform: refuses the latest tag" "image_tag"
+out="$(pplan -var image_repository=example.test/cm)"; hasnt "platform: accepts a bare repository" "image_repository must"
+dry() { make -n "$@" PLATFORM_TFVARS="${TFV:-$WORK/none.tfvars}" 2>&1; }
+out="$(dry deploy IMAGE_REPOSITORY=example.test/cm)"
+has "make deploy: builds the image at VERSION" "-t example.test/cm:$V"
+has "make deploy: pushes it" "docker push example.test/cm:$V"
+has "make deploy: applies the platform step with the same tag" "image_tag=$V"
+hasnt "make deploy: leaves the host cluster step alone" "terraform/install"
+out="$(dry install IMAGE_REPOSITORY=example.test/cm)"
+has "make install: applies the host cluster step" "terraform -chdir=terraform/install apply"
+has "make install: then deploys" "docker push example.test/cm:$V"
+out="$(dry deploy)"; has "make deploy: says how to name the repository when there is none" "image_repository"
+printf 'ui_allow_my_ip = true\nimage_repository = "tfvars.test/cm" # set once\n' > "$WORK/p.tfvars"
+out="$(TFV="$WORK/p.tfvars" dry deploy)"; has "make deploy: reads the repository from the platform tfvars" "docker push tfvars.test/cm:$V"
+out="$(dry deploy IMAGE_REPOSITORY=example.test/cm VERSION=latest)"; has "make deploy: refuses latest" "latest"
+
 # --- the chart ---
 helm lint charts/cluster-manager --set image=example.test/cluster-manager:0.1.0 >/dev/null 2>&1 && ok "chart: lint" || bad "chart: helm lint: $(helm lint charts/cluster-manager --set image=x:1 2>&1 | tail -5)"
 helm template cm charts/cluster-manager --namespace cluster-manager --set image=example.test/cluster-manager:0.1.0 \
@@ -93,7 +118,7 @@ grep -q 'output "ui_url"' terraform/platform/*.tf && grep -q 'output "grafana_ur
 git check-ignore -q terraform/platform/terraform.tfvars && [ -f terraform/platform/terraform.tfvars.example ] && ok "platform: has an example tfvars, and the real one is ignored" || bad "platform: no terraform.tfvars.example"
 
 # --- the example settings file ---
-out="$(GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/install" plan -input=false -refresh=false -lock=false -no-color -var-file="$ROOT/terraform/install/terraform.tfvars.example" 2>&1)"
+out="$(GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK/terraform/install" plan -input=false -refresh=false -lock=false -no-color -var-file="$ROOT/terraform/install/terraform.tfvars.example" 2>&1)"
 has "the example tfvars plans as written" "Plan:"
 git check-ignore -q terraform/install/terraform.tfvars && ok "terraform.tfvars is ignored by git" || bad "terraform.tfvars is not ignored by git"
 git check-ignore -q terraform/install/terraform.tfvars.example && bad "the example tfvars is ignored by git" || ok "the example tfvars is tracked"

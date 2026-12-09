@@ -1,10 +1,21 @@
-variable "image" {
-  description = "The control plane image, with an exact tag or digest, in a registry the nodes can pull from."
+variable "image_repository" {
+  description = "Where the control plane image is stored, without a tag: a registry the nodes can pull from, then the image name."
   type        = string
 
   validation {
-    condition     = can(regex("(:[^:/]+|@sha256:[0-9a-f]{64})$", var.image)) && !endswith(var.image, ":latest")
-    error_message = "image must carry an exact tag or digest, and must not be latest."
+    condition     = can(regex("^[^@]*[^:@/]$", var.image_repository)) && !can(regex(":[^/]*$", var.image_repository))
+    error_message = "image_repository must not carry a tag or digest: the tag comes from image_tag."
+  }
+}
+
+variable "image_tag" {
+  description = "The control plane image's tag. Left unset, it is the version in the VERSION file at the top of the repository."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.image_tag == null || (can(regex("^[A-Za-z0-9_][A-Za-z0-9_.-]*$", var.image_tag)) && var.image_tag != "latest")
+    error_message = "image_tag must be an exact tag, and must not be latest."
   }
 }
 

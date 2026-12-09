@@ -1,4 +1,8 @@
 locals {
+  # One version for the build, the push and this apply: the VERSION file, unless image_tag overrides it.
+  image_tag = coalesce(var.image_tag, trimspace(file("${path.module}/../../VERSION")))
+  image     = "${var.image_repository}:${local.image_tag}"
+
   # Every Redpanda cluster's node pool is tainted with this key, so pods without
   # the toleration land on the system pool, and the storage driver needs it to
   # run on broker nodes.
@@ -126,7 +130,7 @@ resource "helm_release" "cluster_manager" {
   create_namespace = true
 
   values = [yamlencode({
-    image             = var.image
+    image             = local.image
     gcpServiceAccount = local.install.control_plane_service_account
     service = {
       allowedCIDRs   = local.ui_cidrs

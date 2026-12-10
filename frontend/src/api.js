@@ -33,6 +33,8 @@ export const deleteCluster = (id) => request('DELETE', `/clusters/${id}`)
 
 export const bringUp = (id) => request('POST', `/clusters/${id}/up`)
 export const bringDown = (id) => request('POST', `/clusters/${id}/down`)
+export const addBrokers = (id, count) => request('POST', `/clusters/${id}/brokers/add`, { count })
+export const removeBroker = (id, skipDrain) => request('POST', `/clusters/${id}/brokers/remove`, { skip_drain: skipDrain })
 export const retry = (id) => request('POST', `/clusters/${id}/retry`)
 
 export const getStatus = (id) => request('GET', `/clusters/${id}/status`)

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  bringDown, bringUp, deleteCluster, getCluster, getConnection, getOperation, getResource, getStatus,
-  listOperations, retry,
+  addBrokers, bringDown, bringUp, deleteCluster, getCluster, getConnection, getOperation, getResource, getStatus,
+  listOperations, removeBroker, retry,
 } from '../api.js'
+import BrokerControls from '../components/BrokerControls.jsx'
 import CopyField from '../components/CopyField.jsx'
 import OperationLog from '../components/OperationLog.jsx'
 import OperationStatus from '../components/OperationStatus.jsx'
@@ -116,7 +117,9 @@ export default function ClusterDetailPage() {
   if (!cluster) return error ? <div className="alert alert-error">{error}</div> : <div className="text-muted">Loading…</div>
 
   const d = cluster.definition
-  const actions = actionsFor(cluster.state)
+  // A failed change (adding or removing brokers) leaves the cluster running, and can be retried.
+  const changeFailed = cluster.state === 'running' && current?.status === 'failed'
+  const actions = actionsFor(cluster.state).concat(changeFailed ? ['retry'] : [])
   const brokers = status?.brokers || []
 
   return (
@@ -189,6 +192,11 @@ export default function ClusterDetailPage() {
       )}
 
       <Card title="Brokers" aside={status && <span className="text-muted text-small">{status.brokers_ready} of {status.brokers_total} ready</span>}>
+        {cluster.state === 'running' && (
+          <BrokerControls brokers={d.brokers}
+            onAdd={(count, question) => act(() => addBrokers(id, count), question)}
+            onRemove={(skipDrain, question) => act(() => removeBroker(id, skipDrain), question)} />
+        )}
         {brokers.length === 0 ? (
           <div className="empty-state"><p>No brokers are running.</p></div>
         ) : (

@@ -28,7 +28,15 @@ async def init_db():
 
     async with _engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_add_missing_columns)
     SessionLocal = async_sessionmaker(_engine, expire_on_commit=False)
+
+
+def _add_missing_columns(conn):
+    """create_all never alters a table that exists, so columns added since a database was made are added here."""
+    have = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(operations)")}
+    if "params" not in have:
+        conn.exec_driver_sql("ALTER TABLE operations ADD COLUMN params JSON")
 
 
 async def get_db():

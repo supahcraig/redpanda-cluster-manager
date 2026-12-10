@@ -237,3 +237,103 @@ async def test_the_database_file_allows_reads_during_writes(tmp_path, monkeypatc
     finally:
         await database._engine.dispose()
         config.get_settings.cache_clear() if hasattr(config.get_settings, "cache_clear") else None
+
+
+async def test_an_operation_carries_parameters_to_its_steps_and_keeps_them_for_a_retry(cid):
+    engine, seen, fail = make_engine(), [], [True]
+
+    async def step(ctx):
+        seen.append(dict(ctx.params))
+        if fail[0]:
+            raise RuntimeError("not yet")
+    engine.register("add brokers", lambda c: [StepDef("one", step)], "changing", "running")
+    op = await engine.start(cid, "add brokers", {"brokers": 5})
+    await engine.wait(op.id)
+    fail[0] = False
+    op = await engine.retry(cid)
+    await engine.wait(op.id)
+    assert seen == [{"brokers": 5}, {"brokers": 5}]
+
+
+async def test_a_step_can_remember_a_value_for_later_steps_and_for_a_retry(cid):
+    engine, seen, fail = make_engine(), [], [True]
+
+    async def find(ctx):
+        await ctx.remember(broker_id=7)
+
+    async def use(ctx):
+        seen.append(ctx.params.get("broker_id"))
+        if fail[0]:
+            raise RuntimeError("not yet")
+    engine.register("remove broker", lambda c: [StepDef("find", find), StepDef("use", use)], "changing", "running")
+    op = await engine.start(cid, "remove broker", {"skip_drain": False})
+    await engine.wait(op.id)
+    fail[0] = False
+    op = await engine.retry(cid)          # "find" is done and does not run again; what it remembered is still there
+    await engine.wait(op.id)
+    assert seen == [7, 7]
+    op, _, _ = await rows(op.id)
+    assert op.params == {"skip_drain": False, "broker_id": 7}
+
+
+async def test_a_step_can_save_a_changed_definition(cid):
+    engine = make_engine()
+
+    async def grow(ctx):
+        await ctx.save_definition(ctx.definition.model_copy(update={"brokers": 5}))
+        assert ctx.definition.brokers == 5
+    engine.register("add brokers", lambda c: [StepDef("grow", grow)], "changing", "running")
+    op = await engine.start(cid, "add brokers")
+    await engine.wait(op.id)
+    _, _, cluster = await rows(op.id)
+    assert cluster.definition["brokers"] == 5
+
+
+async def test_a_kind_can_leave_the_cluster_running_when_it_fails(cid):
+    engine = make_engine()
+
+    async def boom(ctx):
+        raise RuntimeError("no capacity")
+    engine.register("add brokers", lambda c: [StepDef("grow", boom)], "changing", "running", failed_state="running")
+    op = await engine.start(cid, "add brokers")
+    await engine.wait(op.id)
+    op, _, cluster = await rows(op.id)
+    assert op.status == "failed" and cluster.state == "running"
+    op = await engine.retry(cid)                       # still retryable from "running"
+    await engine.wait(op.id)
+    assert (await rows(op.id))[2].state == "running"
+
+
+async def test_recover_uses_the_kinds_failed_state(cid):
+    engine, gate = make_engine(), asyncio.Event()
+
+    async def blocked(ctx):
+        await gate.wait()
+    engine.register("add brokers", lambda c: [StepDef("grow", blocked)], "changing", "running", failed_state="running")
+    op = await engine.start(cid, "add brokers")
+    await asyncio.sleep(0.05)
+    task = engine._tasks[op.id]              # a restart: the task is gone, its rows still say "running"
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await engine.recover()
+    o, _, cluster = await rows(op.id)
+    assert o.status == "failed" and cluster.state == "running"
+
+
+async def test_an_old_database_gains_the_parameters_column(tmp_path, monkeypatch):
+    import sqlite3
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE operations (id INTEGER PRIMARY KEY, cluster_id INTEGER, kind VARCHAR(32), status VARCHAR(16), "
+                "error TEXT, done_state VARCHAR(16), started_at DATETIME, finished_at DATETIME)")
+    con.execute("INSERT INTO operations (id, cluster_id, kind, status, done_state) VALUES (1, 1, 'bring up', 'done', 'running')")
+    con.commit(); con.close()
+    monkeypatch.setenv("CM_DB_PATH", str(path))
+    monkeypatch.setattr(database, "SessionLocal", None)
+    await database.init_db()
+    try:
+        async with database.SessionLocal() as db:
+            op = await db.get(Operation, 1)
+            assert op.kind == "bring up" and (op.params or {}) == {}
+    finally:
+        await database._engine.dispose()

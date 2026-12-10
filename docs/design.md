@@ -175,16 +175,28 @@ version change, scaling, decommission). Terraform is used only for machines and 
 - **Bring down.** Delete the Redpanda resource and its volume claims; delete the node pool and
   reservation. The definition stays. Local NVMe data is lost, and the UI says so.
 - **Add brokers.** Grow the reservation and the node pool, then raise the replica count.
-- **Remove brokers.** Must work at replication factor 1 (owner's requirement). The UI shows an
-  informational notice and asks for approval: at RF=1 the data on the removed broker may be lost,
-  and that is accepted. The operation first tries a normal decommission, which moves the broker's
-  partitions elsewhere; if that cannot complete, it removes the broker anyway and the partitions
-  that lived only there are lost. How a forced removal is carried out is to be verified (item 2
-  below). Lower the replica count by one at a time and wait for each removal to
-  finish before the next. Then delete the specific node that no longer has a broker, through the
-  instance-group API, and bring Terraform's node count and the reservation into line. Shrinking
-  the pool through Terraform alone lets GKE choose the node, which could be one with a live broker
-  and its data. This is the one cloud change not made by Terraform.
+- **Remove brokers.** Must work at replication factor 1 (owner's requirement). One broker per
+  operation, and always the highest-numbered pod: a StatefulSet removes that one and no other.
+  The default drains first: the control plane decommissions the broker through Redpanda's admin
+  API while it is still running, waits until Redpanda no longer lists it, and only then lowers
+  the replica count. Draining moves RF=1 partitions as well, so nothing is lost when the other
+  brokers have room. The operator's own decommission controller is not used: it stops the pod
+  first and decommissions afterwards, which at RF=1 loses that broker's data every time.
+  A drain that makes no progress for `drain_stall_s` (15 minutes) fails the operation with the
+  broker still running; nothing is forced.
+  "Remove without draining" is a checkbox in the UI, off by default (owner's decision,
+  2026-12-10). It lowers the replica count first, then decommissions the stopped broker and runs
+  `rpk cluster partitions unsafe-recover --from-nodes <id> --no-confirm`, which recreates empty
+  the partitions that lived only on it. It is refused with two brokers: stopping one of two
+  leaves the controller without a majority, so the removal could never complete.
+  After either path the pod's volume claim is deleted, the specific node is deleted through its
+  instance group (which lowers the group's size with it), and Terraform brings the node count
+  and the reservation into line. Shrinking the pool through Terraform alone lets GKE choose the
+  node, which could be one with a live broker and its data. This is the one cloud change not
+  made by Terraform.
+  A failed add or remove leaves the cluster in the running state with the failed operation
+  shown; Retry continues it. A change that already altered the broker count must be retried
+  before another is started.
 - **Change configuration.** See the table below.
 - **Delete.** Bring down, then remove the definition, the namespace and the Terraform state.
 
@@ -232,11 +244,13 @@ copied from `omb-k8s/control-plane/frontend`, not imported from it.
 ## To verify before or during planning (not confirmed in the design conversation)
 
 1. A GCP reservation's machine count can be changed in place, so adding brokers does not need a
-   second reservation.
+   second reservation. *Confirmed at plan level with the pinned provider (2026-12-10): count and
+   node_count update in place, nothing is replaced. Not yet applied for real.*
 2. Removing a broker completes at replication factor 1. The documentation says a decommission
    completes only when other brokers can host the replicas; it does not address RF=1.
 3. The operator's decommission controller needs a start-up flag; the documentation refers to
-   `--additional-controllers=decommission`.
+   `--additional-controllers=decommission`. *Confirmed in the 26.3 documentation, and not used:
+   see Remove brokers.*
 4. Redpanda's multi-cluster example also gives each cluster a unique internal RPC port. Whether
    that is needed when brokers do not use host networking.
 5. The exact IAM roles the control plane's service account needs.

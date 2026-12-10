@@ -1,6 +1,6 @@
 import os
 
-os.environ.update(CM_REGION="us-central1", CM_ZONES="us-central1-a,us-central1-b,us-central1-c", CM_FAKE="1", CM_DEFAULT_CLIENT_CIDRS="10.1.0.0/16,10.68.0.0/14")
+os.environ.update(CM_REGION="us-central1", CM_ZONES="us-central1-a,us-central1-b,us-central1-c", CM_FAKE="1", CM_POLL_S="0", CM_DEFAULT_CLIENT_CIDRS="10.1.0.0/16,10.68.0.0/14")
 
 import httpx
 import pytest

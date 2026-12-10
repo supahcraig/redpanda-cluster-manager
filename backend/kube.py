@@ -101,6 +101,29 @@ def exit_code(status):
     return None
 
 
+async def admin_call(ip, method, path, transport=None):
+    """One call to Redpanda's admin API on a broker pod. Returns the reply's JSON, or None when it has no body.
+
+    Clusters here run without TLS or authentication on the admin port. A broker that is not the controller
+    leader may answer with a redirect to the one that is, so redirects are followed.
+    """
+    import httpx
+    async with httpx.AsyncClient(transport=transport, timeout=30, follow_redirects=True) as http:
+        reply = await http.request(method, f"http://{ip}:{ADMIN_PORT}{path}")
+    if reply.status_code >= 300:
+        try:
+            reason = reply.json().get("message", reply.text)
+        except Exception:
+            reason = reply.text
+        raise RuntimeError(f"admin API {method} {path}: {reply.status_code} {str(reason)[:300]}")
+    return reply.json() if reply.content else None
+
+
+def claims_of(names, pod):
+    """The volume claims of one pod: a StatefulSet names them <template>-<pod>."""
+    return [n for n in names if n.endswith(f"-{pod}")]
+
+
 MANAGED_BY = ("app.kubernetes.io/managed-by", "cluster-manager")
 
 
@@ -209,6 +232,38 @@ class Kube:
         nodes = await _sync(self.core.list_node, label_selector=f"{POOL_LABEL}={cluster}")
         items = lambda r: self._plain(r).get("items", []) if r is not None else []
         return summarise(items(pods), items(pvcs), items(nodes), cluster, brokers_total)
+
+    async def admin(self, ns, ip, method, path):
+        return await admin_call(ip, method, path)
+
+    async def nodes(self, cluster):
+        """Names of the cluster's nodes in the host cluster, with or without a broker on them."""
+        found = await _sync(self.core.list_node, label_selector=f"{POOL_LABEL}={cluster}")
+        return [n.metadata.name for n in found.items]
+
+    async def _claims(self, ns, pod):
+        found = await self._ignore_missing(self.core.list_namespaced_persistent_volume_claim, ns)
+        return claims_of([c.metadata.name for c in found.items] if found is not None else [], pod)
+
+    async def _claim_volumes(self, ns, pod):
+        volumes = await _sync(self.core.list_persistent_volume)
+        return [v.metadata.name for v in volumes.items if v.spec.claim_ref and v.spec.claim_ref.namespace == ns
+                and claims_of([v.spec.claim_ref.name], pod)]
+
+    async def delete_claim(self, ns, pod):
+        """Delete the volume claims a removed broker pod left behind."""
+        if not await self._ours(ns):
+            return
+        for name in await self._claims(ns, pod):
+            await self._ignore_missing(self.core.delete_namespaced_persistent_volume_claim, name, ns)
+
+    async def claim_volumes_left(self, ns, pod):
+        return len(await self._claim_volumes(ns, pod))
+
+    async def delete_claim_volumes(self, ns, pod):
+        for name in await self._claim_volumes(ns, pod):
+            await self._ignore_missing(self.core.patch_persistent_volume, name, {"metadata": {"finalizers": None}})
+            await self._ignore_missing(self.core.delete_persistent_volume, name)
 
     async def apply_console(self, ns, console, service):
         """Create or update the Console resource, and the public Service (removed when service is None)."""

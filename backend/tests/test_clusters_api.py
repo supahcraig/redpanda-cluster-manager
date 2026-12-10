@@ -317,3 +317,94 @@ async def test_running_clusters_get_a_console_when_the_control_plane_starts(clie
     kube.consoles.clear()                       # as for a cluster brought up before Console existed
     await ensure_consoles(client.app.state.engine)
     assert "cm-t1" in kube.consoles
+
+
+# --- adding and removing brokers ---
+
+async def settle(client, op):
+    await client.app.state.engine.wait(op["id"])
+    return (await client.get(f"/api/operations/{op['id']}")).json()
+
+
+async def test_brokers_can_be_added_to_a_running_cluster(client):
+    cid, _ = await up(client)
+    r = await client.post(f"/api/clusters/{cid}/brokers/add", json={"count": 2})
+    assert r.status_code == 202 and r.json()["kind"] == "add brokers"
+    assert (await client.get(f"/api/clusters/{cid}")).json()["state"] == "changing"
+    assert (await settle(client, r.json()))["status"] == "done"
+    c = (await client.get(f"/api/clusters/{cid}")).json()
+    assert c["state"] == "running" and c["definition"]["brokers"] == 5
+    assert (await client.get(f"/api/clusters/{cid}/status")).json()["brokers_ready"] == 5
+
+
+async def test_a_broker_can_be_removed_and_draining_is_the_default(client):
+    cid, _ = await up(client)
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={})
+    assert r.status_code == 202 and r.json()["kind"] == "remove broker"
+    done = await settle(client, r.json())
+    assert done["status"] == "done", done["error"]
+    drain = next(s for s in done["steps"] if s["name"] == "Drain the broker")
+    assert "Skipped" not in drain["output"] and "left the cluster" in drain["output"]
+    assert (await client.get(f"/api/clusters/{cid}")).json()["definition"]["brokers"] == 2
+
+
+async def test_a_broker_can_be_removed_without_draining(client):
+    cid, _ = await up(client)
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={"skip_drain": True})
+    done = await settle(client, r.json())
+    assert done["status"] == "done", done["error"]
+    assert "Skipped" in next(s for s in done["steps"] if s["name"] == "Drain the broker")["output"]
+
+
+async def test_brokers_change_only_on_a_running_cluster(client):
+    cid = (await client.post("/api/clusters", json=DEFN)).json()["id"]
+    for path, body in (("add", {"count": 1}), ("remove", {})):
+        r = await client.post(f"/api/clusters/{cid}/brokers/{path}", json=body)
+        assert r.status_code == 409 and "running" in r.json()["detail"]
+
+
+async def test_adding_needs_a_count_of_at_least_one(client):
+    cid, _ = await up(client)
+    assert (await client.post(f"/api/clusters/{cid}/brokers/add", json={"count": 0})).status_code == 422
+
+
+async def test_the_last_broker_cannot_be_removed(client):
+    cid, _ = await up(client, {**DEFN, "brokers": 1})
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={})
+    assert r.status_code == 409 and "Bring down" in r.json()["detail"]
+
+
+async def test_two_brokers_cannot_skip_the_drain(client):
+    """Stopping one of two brokers first leaves the cluster without a controller majority, so it could never
+    finish removing it. The default removal works."""
+    cid, _ = await up(client, {**DEFN, "brokers": 2})
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={"skip_drain": True})
+    assert r.status_code == 409 and "two brokers" in r.json()["detail"]
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={})
+    assert (await settle(client, r.json()))["status"] == "done"
+
+
+async def test_a_half_finished_change_must_be_retried_before_another(client):
+    cid, _ = await up(client)
+    engine = client.app.state.engine
+    engine.cloud.fail = "Error 403"
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={})
+    assert (await settle(client, r.json()))["status"] == "failed"           # the broker is gone; its machine is not
+    for path, body in (("add", {"count": 1}), ("remove", {})):
+        again = await client.post(f"/api/clusters/{cid}/brokers/{path}", json=body)
+        assert again.status_code == 409 and "Retry" in again.json()["detail"]
+    engine.cloud.fail = None
+    r = await client.post(f"/api/clusters/{cid}/retry")
+    assert (await settle(client, r.json()))["status"] == "done"
+    assert (await client.post(f"/api/clusters/{cid}/brokers/add", json={"count": 1})).status_code == 202
+
+
+async def test_a_change_that_changed_nothing_does_not_block_the_next(client):
+    cid, _ = await up(client)
+    engine = client.app.state.engine
+    engine.kube.drain_stuck = True
+    engine.settings.drain_stall_s = 0.2
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={})
+    assert (await settle(client, r.json()))["status"] == "failed"           # still three brokers, one draining
+    r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={"skip_drain": True})
+    assert r.status_code == 202 and (await settle(client, r.json()))["status"] == "done"

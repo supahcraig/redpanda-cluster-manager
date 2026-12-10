@@ -63,7 +63,9 @@ export default function OperationStatus({ cluster, operation, held }) {
     )
   }
 
-  if (cluster.state === 'failed' && operation?.error && p) {
+  // A failed change to a running cluster leaves it running; the failure is shown until something else is run.
+  const changeFailed = cluster.state === 'running' && operation?.status === 'failed'
+  if ((cluster.state === 'failed' || changeFailed) && operation?.error && p) {
     return (
       <div className="op-status op-status-failed" data-testid="operation-status" role="alert">
         <div className="op-status-title">{capital(operation.kind)} failed at step {p.index} of {p.total}: {p.step}</div>
@@ -72,7 +74,7 @@ export default function OperationStatus({ cluster, operation, held }) {
         {held && <div className="mt-4"><HeldNotice held={held} /></div>}
         <div className="op-status-step mt-8">What you can do</div>
         <ul className="op-advice">
-          {advice(operation.error, held).map(line => <li key={line}>{line}</li>)}
+          {advice(operation.error, held, { running: changeFailed }).map(line => <li key={line}>{line}</li>)}
         </ul>
       </div>
     )

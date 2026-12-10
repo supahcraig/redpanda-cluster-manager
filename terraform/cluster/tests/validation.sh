@@ -42,4 +42,35 @@ refuse "a 21-character name" "cluster_name" -var cluster_name=aaaaaaaaaaaaaaaaaa
 refuse "a port outside the tool's range" "kafka_nodeport" -var kafka_nodeport=30000
 refuse "a zone outside the region" "us-east1-b" -var zone=us-east1-b
 
+# --- changing the broker count of a cluster that exists ---
+# Adding or removing brokers must resize the reservation and the node pool where they are. A replacement
+# would delete the machines under the running brokers. Checked against a state made from a 3-broker plan.
+plan -out="$WORK/three.plan" >/dev/null
+terraform -chdir="$WORK" show -json "$WORK/three.plan" > "$WORK/three.json" 2>/dev/null
+terraform -chdir="$WORK" providers schema -json > "$WORK/schema.json" 2>/dev/null
+python3 - "$WORK" <<'PY'
+import json, sys
+work = sys.argv[1]
+plan, schema = json.load(open(f"{work}/three.json")), json.load(open(f"{work}/schema.json"))
+versions = schema["provider_schemas"]["registry.terraform.io/hashicorp/google"]["resource_schemas"]
+resources = []
+for r in plan["planned_values"]["root_module"]["resources"]:
+    if r["type"] == "terraform_data":
+        continue
+    instance = {"schema_version": versions[r["type"]]["version"], "attributes": {**r["values"], "id": "x"}, "sensitive_attributes": []}
+    if "index" in r:
+        instance["index_key"] = r["index"]
+    resources.append({"mode": "managed", "type": r["type"], "name": r["name"],
+                      "provider": 'provider["registry.terraform.io/hashicorp/google"]', "instances": [instance]})
+json.dump({"version": 4, "terraform_version": "1.7.0", "serial": 1, "lineage": "00000000-0000-0000-0000-000000000000",
+           "outputs": {}, "resources": resources, "check_results": None}, open(f"{work}/terraform.tfstate", "w"))
+PY
+for count in 5 2; do
+  out="$(plan -var broker_count=$count)"
+  case "$out" in *"count         = 3 -> $count"*"node_count"*"= 3 -> $count"*) ok "broker count 3 -> $count resizes the reservation and the node pool";; *) bad "3 -> $count: no resize in the plan: $(echo "$out" | tail -8)";; esac
+  case "$out" in *"must be replaced"*|*"will be destroyed"*) bad "3 -> $count would replace or destroy something: $(echo "$out" | grep -E 'replaced|destroyed')";; *) ok "broker count 3 -> $count replaces and destroys nothing";; esac
+  case "$out" in *"0 to destroy"*) ok "broker count 3 -> $count: 0 to destroy";; *) bad "3 -> $count: $(echo "$out" | grep Plan:)";; esac
+done
+rm -f "$WORK/terraform.tfstate"
+
 [ "$failures" -eq 0 ] && echo "terraform/cluster: all checks passed" || { echo "terraform/cluster: $failures failed"; exit 1; }

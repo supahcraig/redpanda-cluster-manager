@@ -1,4 +1,4 @@
-import { advice, lastLine, progress, quietNote } from './guidance.js'
+import { advice, kindLabel, lastLine, progress, quietNote } from './guidance.js'
 
 const step = (idx, name, status, output = '') => ({ idx, name, status, output })
 const OP = (over = {}) => ({ kind: 'bring up', status: 'running', error: null, started_at: '2026-12-08T18:55:00', finished_at: null,
@@ -63,4 +63,18 @@ test('a long silence is pointed out, a short one is not', () => {
   expect(quietNote(2)).toBeNull()
   expect(quietNote(7)).toMatch(/No new output for 7 min/)
   expect(quietNote(7)).toMatch(/restart/i)
+})
+
+test('broker changes have their own labels and hints', () => {
+  expect(kindLabel('add brokers')).toBe('Adding brokers')
+  expect(kindLabel('remove broker')).toBe('Removing a broker')
+  const op = { steps: [{ idx: 0, name: 'Drain the broker', status: 'running', output: 'broker 2: 40 partition replicas left to move\n' }] }
+  expect(progress(op).hint).toMatch(/moves its data/i)
+})
+
+test('a failed change to a running cluster says it is still running', () => {
+  const lines = advice('Reserve capacity and add nodes: us-central1-a: no capacity for more brokers', null, { running: true }).join(' ')
+  expect(lines).toMatch(/still running/)
+  expect(lines).not.toMatch(/Bring down, then Edit/)
+  expect(advice('Drain the broker: no progress for 15 min', null, { running: true }).join(' ')).toMatch(/Remove without draining/)
 })

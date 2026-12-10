@@ -4,9 +4,9 @@ A web UI and control plane for self-managed Redpanda test clusters on GCP.
 
 You describe a cluster (machine size, broker count, local NVMe disks per broker, zone, Redpanda version, client ranges, cluster properties), bring it up next to others, see where it runs and how it is configured, and bring it down again. There are no predefined shapes.
 
-This is plan 1 of 2. Adding and removing brokers and changing a running cluster's configuration are plan 2 and are not built yet. The design is in `docs/design.md`.
+Brokers can be added to a running cluster and removed from it. Changing a running cluster's configuration is not built yet. The design is in `docs/design.md`.
 
-**Nothing here has run against a real cloud yet.** It was built and tested against stand-ins for Terraform and Kubernetes. See [Not yet verified](#not-yet-verified-on-a-real-cluster).
+**What has run for real** (2026-12-09 and 10): the install into an OMB VPC, bringing clusters up, an OMB benchmark against one with its metrics scraped, and Console. Everything else has only run against stand-ins for Terraform and Kubernetes, adding and removing brokers included. See [Not yet verified](#not-yet-verified-on-a-real-cluster).
 
 ## Contents
 
@@ -180,6 +180,26 @@ Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring
 | **Retry** | After a failure, continues from the step that failed. |
 | **Bring down** | Deletes the Redpanda resource and its volumes, then the node pool, reservation and firewall rule. All data is lost. The definition is kept, so it can be brought up again. |
 | **Delete** | Brings the cluster down if it was ever built, then removes its namespace and definition. |
+| **Add brokers** | On a running cluster: reserves and adds the machines, then raises the broker count. |
+| **Remove a broker** | On a running cluster: removes the highest-numbered broker and deletes its machine. |
+
+### Adding and removing brokers
+
+Both are in the **Brokers** card of a running cluster's page. The cluster stays up throughout. If either fails, the cluster is left running, the page says what happened, and **Retry** continues from the step that failed.
+
+**Add brokers.** Type how many and press **Add brokers**. The extra machines are reserved in the cluster's own zone and bill from the moment they are secured. If the zone has none, the operation fails within seconds and nothing is changed. Redpanda then spreads existing data onto the new brokers by itself.
+
+**Remove a broker.** One at a time, and always the highest-numbered (`redpanda-2` before `redpanda-1`): that is the one Kubernetes removes, and it cannot be chosen. The steps:
+
+1. **Drain.** Redpanda moves the broker's data to the others. This works at replication factor 1 too, as long as the others have room. The page shows how many partition replicas are left.
+2. **Stop.** The broker count is lowered by one. The operator stops that broker and restarts the others in turn.
+3. **Clean up.** Its volume and its one machine are deleted, and the reservation shrinks by one, which is when its billing stops.
+
+A drain that moves nothing for 15 minutes is reported as stuck. Nothing has been removed at that point and the broker is still running. The usual causes are no room on the other brokers, or a topic whose replication factor is higher than the number of brokers that would be left.
+
+**Remove without draining** is a checkbox beside the button, off by default. With it ticked the drain is skipped: the broker is stopped at once, and partitions that existed only on it (any topic at replication factor 1) are recreated empty. Use it when the data does not matter, or to finish a removal whose drain is stuck. It needs three or more brokers: with two, the one left could not complete the removal, so there the drain is required.
+
+The last broker cannot be removed; **Bring down** does that.
 
 ### rpk from the page
 
@@ -195,7 +215,7 @@ Every cluster gets its own Redpanda Console at bring-up, and the page links to i
 
 The cluster's page shows its region and zone, each broker's zone, the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
 
-To change a cluster: bring it down, edit the definition, bring it up.
+To change anything else about a cluster (machine size, disks, version, properties): bring it down, edit the definition, bring it up.
 
 ## Tear it down
 
@@ -247,7 +267,8 @@ The image and its Artifact Registry repository stay; delete them there if you no
 - GCP only; `n2d-standard` machines only; local NVMe only (375 GB disks, striped into one XFS volume per broker).
 - One zone per cluster. Brokers of one cluster cannot be spread over zones yet.
 - Plaintext Kafka with no authentication, and no login on the UI.
-- A running cluster cannot be changed. Brokers cannot be added or removed yet.
+- Apart from its broker count, a running cluster cannot be changed.
+- A broker to remove cannot be chosen: it is always the highest-numbered.
 - One install per project and region; every cluster uses the install's credentials.
 
 ## Not yet verified on a real cluster
@@ -265,6 +286,7 @@ The first real install is where these are settled; correct this list as they are
 - **Console.** The Console resource's fields were checked against the installed operator's schema, but none has been created yet. Putting each Console on a port of the UI's address relies on GKE letting load balancer Services share a reserved address when their ports differ, which Google's documentation describes and this has not tried. If a Console's link never appears, `kubectl -n cm-<name> describe svc console-public` says why.
 - **rpk from the page.** Run for real against a running cluster from a laptop (exit codes, the 30-second cut-off); not yet run from inside the control plane pod, where it also needs the `pods/exec` permission the chart now grants.
 - **The load balancers for the UI and Grafana.** Built from the OMB rig's pattern and checked only by rendering; not yet applied to a real install.
+- **Adding and removing brokers.** Nothing here has run on a real cluster. What was checked without one: that the pinned Google provider resizes a reservation and a node pool in place (a plan against a made-up state, in `terraform/cluster/tests/validation.sh`); the admin API paths and the `rpk cluster partitions unsafe-recover` flags, against Redpanda's reference for 26.3; and `gcloud`'s description of deleting a named instance from an instance group. What is not: that the control plane pod can reach a broker's admin port (9644) on its pod address; that draining completes at replication factor 1; that a stopped broker is removed by decommission plus `unsafe-recover`; that the leftover volume claim is named `<something>-redpanda-<n>`; that `roles/compute.instanceAdmin.v1` allows `instanceGroupManagers.deleteInstances`; and that the node pool and Terraform agree afterwards. A failure in any of these shows as a failed step with the API's message, and the cluster keeps running.
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 
 ## End-to-end checklist

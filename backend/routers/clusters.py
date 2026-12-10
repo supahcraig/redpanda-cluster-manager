@@ -2,7 +2,7 @@ import shlex
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,9 +101,9 @@ async def delete_cluster(cluster_id: int, request: Request, db: AsyncSession = D
     return JSONResponse(op_view(await start(request, c, "delete")), status_code=202)
 
 
-async def start(request, cluster, kind):
+async def start(request, cluster, kind, params=None):
     try:
-        return await request.app.state.engine.start(cluster.id, kind)
+        return await request.app.state.engine.start(cluster.id, kind, params)
     except Busy as e:
         raise HTTPException(409, f"{cluster.name} is busy: {e}") from None
 
@@ -130,6 +130,51 @@ async def bring_down(cluster_id: int, request: Request, db: AsyncSession = Depen
     if c.state in BUSY_STATES:
         raise HTTPException(409, f"{c.name} is {c.state}; wait for that to finish")
     return op_view(await start(request, c, "bring down"))
+
+
+SCALE_KINDS = ("add brokers", "remove broker")
+
+
+class AddBrokers(BaseModel):
+    count: int = Field(ge=1)
+
+
+class RemoveBroker(BaseModel):
+    skip_drain: bool = False     # stop the broker without moving its data off first
+
+
+async def ready_to_scale(db, c):
+    """A broker change needs a running cluster with no earlier change left half done."""
+    if c.state != "running":
+        raise HTTPException(409, f"{c.name} is {c.state}; brokers can only be added or removed while it is running")
+    last = (await db.execute(select(Operation).where(Operation.cluster_id == c.id)
+                             .order_by(Operation.id.desc()))).scalars().first()
+    # A failed change that already altered the broker count still has clean-up to do (a machine or a
+    # reservation). One that changed nothing, such as a refused reservation or a stalled drain, does not.
+    if (last is not None and last.status == "failed" and last.kind in SCALE_KINDS
+            and (last.params or {}).get("brokers") == c.definition["brokers"]):
+        raise HTTPException(409, f"the last {last.kind} did not finish. Press Retry to complete it first.")
+
+
+@router.post("/clusters/{cluster_id}/brokers/add", status_code=202)
+async def add_brokers(cluster_id: int, body: AddBrokers, request: Request, db: AsyncSession = Depends(get_db)):
+    c = await load(db, cluster_id)
+    await ready_to_scale(db, c)
+    return op_view(await start(request, c, "add brokers", {"brokers": c.definition["brokers"] + body.count}))
+
+
+@router.post("/clusters/{cluster_id}/brokers/remove", status_code=202)
+async def remove_broker(cluster_id: int, body: RemoveBroker, request: Request, db: AsyncSession = Depends(get_db)):
+    """Remove the highest-numbered broker. By default its data is moved to the others first."""
+    c = await load(db, cluster_id)
+    await ready_to_scale(db, c)
+    brokers = c.definition["brokers"]
+    if brokers <= 1:
+        raise HTTPException(409, f"{c.name} has one broker. Bring down stops it and releases its machine.")
+    if body.skip_drain and brokers == 2:
+        raise HTTPException(409, "with two brokers the drain cannot be skipped: stopping one first leaves the other "
+                                 "without the majority it needs to remove it. Remove it with the drain.")
+    return op_view(await start(request, c, "remove broker", {"brokers": brokers - 1, "skip_drain": body.skip_drain}))
 
 
 @router.post("/clusters/{cluster_id}/retry", status_code=202)

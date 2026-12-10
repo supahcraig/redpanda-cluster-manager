@@ -20,13 +20,17 @@ def make_engine(settings):
     if settings.fake:
         from fakes import FakeKube, FakeTerraform
         kube, terraform = FakeKube(auto=True), FakeTerraform(delay_s=settings.fake_delay_s)
-        kube.terraform = terraform
+        kube.terraform, terraform.kube = terraform, kube
+        from fakes import FakeCloud
+        cloud = FakeCloud(kube)
     else:
         from kube import Kube
         from terraform_runner import TerraformRunner
         kube = Kube()
+        from cloud import Cloud
         terraform = TerraformRunner(settings.module_dir, settings.work_root, settings.state_bucket)
-    return build_engine(kube, terraform, settings)
+        cloud = Cloud()
+    return build_engine(kube, terraform, settings, cloud=cloud)
 
 
 async def ensure_consoles(engine):

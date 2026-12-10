@@ -310,3 +310,94 @@ test('a cluster that is not running has no rpk card', async () => {
   expect(screen.queryByRole('heading', { name: 'rpk' })).toBeNull()
 })
 
+
+// --- adding and removing brokers ---
+
+test('brokers can be added to a running cluster, after saying the machines bill at once', async () => {
+  mock()
+  api.addBrokers.mockResolvedValue({ id: 7 })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  const count = within(card('Brokers')).getByRole('spinbutton', { name: 'Brokers to add' })
+  await userEvent.clear(count)
+  await userEvent.type(count, '2')
+  await userEvent.click(within(card('Brokers')).getByRole('button', { name: 'Add brokers' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/Add 2 brokers/)
+  expect(confirm.mock.calls[0][0]).toMatch(/bill/)
+  expect(api.addBrokers).toHaveBeenCalledWith('1', 2)
+})
+
+test('removing a broker names the one that goes and drains it by default', async () => {
+  mock()
+  api.removeBroker.mockResolvedValue({ id: 8 })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  const brokers = card('Brokers')
+  expect(within(brokers).getByRole('checkbox', { name: /Remove without draining/ })).not.toBeChecked()
+  await userEvent.click(within(brokers).getByRole('button', { name: 'Remove redpanda-1' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/moved to the other brokers first/)
+  expect(api.removeBroker).toHaveBeenCalledWith('1', false)
+})
+
+test('removing without draining has to be ticked, and says what is lost', async () => {
+  mock(cluster({ definition: { ...cluster().definition, brokers: 3 } }))
+  api.removeBroker.mockResolvedValue({ id: 8 })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  const brokers = card('Brokers')
+  await userEvent.click(within(brokers).getByRole('checkbox', { name: /Remove without draining/ }))
+  await userEvent.click(within(brokers).getByRole('button', { name: 'Remove redpanda-2' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/without draining/)
+  expect(confirm.mock.calls[0][0]).toMatch(/lost/)
+  expect(api.removeBroker).toHaveBeenCalledWith('1', true)
+})
+
+test('declining the question removes nothing', async () => {
+  mock()
+  vi.spyOn(window, 'confirm').mockReturnValue(false)
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  await userEvent.click(within(card('Brokers')).getByRole('button', { name: 'Remove redpanda-1' }))
+  expect(api.removeBroker).not.toHaveBeenCalled()
+})
+
+test('with two brokers the drain cannot be skipped, and the last broker cannot be removed', async () => {
+  mock()
+  const view = show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(within(card('Brokers')).getByRole('checkbox', { name: /Remove without draining/ })).toBeDisabled()
+  expect(card('Brokers')).toHaveTextContent(/needs three or more brokers/)
+  view.unmount()
+  mock(cluster({ definition: { ...cluster().definition, brokers: 1 } }))
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(within(card('Brokers')).getByRole('button', { name: 'Remove redpanda-0' })).toBeDisabled()
+  expect(card('Brokers')).toHaveTextContent(/Bring down/)
+})
+
+test('a cluster that is not running has no broker controls', async () => {
+  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  show()
+  await screen.findByRole('heading', { name: 't1' })
+  expect(within(card('Brokers')).queryByRole('button', { name: 'Add brokers' })).toBeNull()
+})
+
+test('a change that failed leaves the cluster running, says why, and offers retry', async () => {
+  const failed = { id: 9, kind: 'remove broker', status: 'failed', started_at: '2026-12-10T10:00:00', finished_at: '2026-12-10T10:20:00',
+    error: "Drain the broker: no progress for 15 min with 40 partition replicas still on broker 2. To give up its data, remove a broker again with 'Remove without draining' ticked.",
+    steps: [{ idx: 0, name: 'Find the broker', status: 'done', output: '' }, { idx: 1, name: 'Drain the broker', status: 'failed', output: '' }] }
+  mock(cluster(), { ops: [failed], op: failed })
+  api.retry.mockResolvedValue({ id: 9 })
+  show()
+  const panel = await screen.findByTestId('operation-status')
+  expect(panel).toHaveTextContent('Remove broker failed at step 2 of 2')
+  expect(panel).toHaveTextContent(/still running/)
+  expect(panel).toHaveTextContent(/Remove without draining/)
+  expect(panel).not.toHaveTextContent(/Bring down removes/)
+  expect(screen.getByRole('button', { name: 'Bring down' })).toBeInTheDocument()   // it is still a running cluster
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(api.retry).toHaveBeenCalledWith('1')
+})

@@ -12,9 +12,17 @@ const HINTS = {
   'Destroy nodes and reservation': 'Deletes the nodes, the reservation and the firewall rule. Takes a few minutes; billing stops when it finishes.',
   'Delete namespace': 'Takes up to a minute.',
   'Delete Terraform state': 'Takes a few seconds.',
+  'Reserve capacity and add nodes': 'Asks the cluster\'s zone for the extra machines, then adds the nodes. No capacity answers within seconds and changes nothing.',
+  'Find the broker': 'Works out which broker goes (always the highest-numbered) and which machine it is on.',
+  'Drain the broker': 'Redpanda moves its data to the other brokers. How long depends on how much there is; the count of partition replicas left goes down as it works.',
+  'Stop the broker': 'Lowers the broker count by one. The operator stops that broker and restarts the others in turn.',
+  'Discard its data': 'Only when the drain was skipped: partitions that lived only on the stopped broker are recreated empty.',
+  'Delete its volume': 'Takes a few seconds.',
+  'Delete its machine': 'Deletes that one machine from the node pool. A minute or two.',
+  'Shrink the reservation': 'Releases the reserved machine. Its billing stops when this finishes.',
 }
 
-const KINDS = { 'bring up': 'Bringing up', 'bring down': 'Bringing down', delete: 'Deleting' }
+const KINDS = { 'bring up': 'Bringing up', 'bring down': 'Bringing down', delete: 'Deleting', 'add brokers': 'Adding brokers', 'remove broker': 'Removing a broker' }
 export const kindLabel = (kind) => KINDS[kind] || kind
 export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -36,9 +44,28 @@ export function progress(op) {
   return { index: at + 1, total: steps.length, step: step.name, line: lastLine(step.output), hint: HINTS[step.name] || '', steps }
 }
 
+// A change to a running cluster (adding or removing brokers) failed: the cluster is as it was, or part-way.
+function changeAdvice(text) {
+  const lines = ['The cluster is still running.']
+  if (/no capacity|enough resources/i.test(text)) {
+    lines.push('The zone had no machines to add. Nothing was changed and nothing extra is billing.')
+    lines.push('Press Retry to ask again, or add fewer brokers.')
+  } else if (/no progress/i.test(text)) {
+    lines.push('The broker is still draining. Press Retry to keep waiting.')
+    lines.push('To give up the data that is only on it: remove a broker again with "Remove without draining" ticked.')
+  } else if (/\b403\b|permission/i.test(text)) {
+    lines.push('The control plane was refused a permission in the project.')
+    lines.push('Grant it in terraform/install (iam.tf), apply that step again, wait a minute, then press Retry.')
+  } else {
+    lines.push('Press Retry to continue from the step that failed. The step\'s output is under Operations, below.')
+  }
+  return lines
+}
+
 // Plain next steps for a failed operation. `held` is what the cluster still reserves, or null.
-export function advice(error, held) {
+export function advice(error, held, { running = false } = {}) {
   const text = error || ''
+  if (running) return changeAdvice(text)
   const lines = []
   if (/no capacity|had capacity|enough resources/i.test(text)) {
     lines.push('This is a shortage of machines at Google in the zones tried, not a fault in the cluster.')

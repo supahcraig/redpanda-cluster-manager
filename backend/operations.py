@@ -4,12 +4,13 @@ import time
 
 import render
 from engine import Engine, StepDef
+from kube import RESOURCE_NAME
 from schemas import ANY_ZONE
 from terraform_runner import Stockout
 
 
-def tf_variables(ctx, zone):
-    s, d = ctx.settings, ctx.definition
+def tf_variables(ctx, zone, definition=None):
+    s, d = ctx.settings, definition or ctx.definition
     return {
         "project_id": s.project_id, "region": s.region, "zone": zone, "vpc_id": s.vpc_id,
         "host_cluster": s.host_cluster, "host_cluster_location": s.host_cluster_location,
@@ -167,6 +168,208 @@ async def forget_state(ctx):
     await ctx.terraform.forget(ctx.definition.name)
 
 
+# --- changing the number of brokers of a running cluster ---
+# The operation's "brokers" parameter is the count to end with. It is fixed when the operation starts, so a
+# retry aims at the same count however far the first attempt got.
+
+def _target(ctx):
+    return int(ctx.params["brokers"])
+
+
+async def grow_nodes(ctx):
+    """Resize the reservation and the node pool in the cluster's own zone. A refusal changes nothing."""
+    d, target = ctx.definition, _target(ctx)
+    if not ctx.zone:
+        raise RuntimeError("no zone is recorded for this cluster, so its machines cannot be added to")
+    grown = d.model_copy(update={"brokers": target})
+    ctx.emit(f"{ctx.zone}: asking for {target} x {d.machine_type} in all (now {d.brokers})")
+    try:
+        await ctx.terraform.apply(d.name, tf_variables(ctx, ctx.zone, grown), ctx.emit)
+    except Stockout as e:
+        raise RuntimeError(f"{ctx.zone}: no capacity for more brokers ({e}). Nothing was changed; "
+                           "the cluster carries on as it was.") from None
+    await ctx.save_definition(grown)
+    ctx.emit(f"{ctx.zone}: capacity secured; the added machines bill from now")
+
+
+async def _status(ctx):
+    d = ctx.definition
+    return await ctx.kube.status(render.namespace(d.name), d.name, d.brokers)
+
+
+async def _admin(ctx, method, path):
+    """Call Redpanda's admin API on a broker that is staying. Tries each until one answers."""
+    ns, leaving, error = render.namespace(ctx.definition.name), ctx.params.get("pod"), None
+    for b in (await _status(ctx)).brokers:
+        if b.ready and b.pod_ip and b.pod != leaving:
+            try:
+                return await ctx.kube.admin(ns, b.pod_ip, method, path)
+            except Exception as e:
+                error = e
+    raise RuntimeError(f"no broker answered the admin API ({method} {path}): {error or 'none is ready'}")
+
+
+async def find_broker(ctx):
+    """The broker that goes is always the highest-numbered pod: that is the one a StatefulSet removes."""
+    if ctx.params.get("broker_id") is not None:
+        return
+    pod = f"{RESOURCE_NAME}-{_target(ctx)}"
+    info = next((b for b in (await _status(ctx)).brokers if b.pod == pod), None)
+    if info is None:
+        raise RuntimeError(f"{pod} is not running, so there is no broker to remove")
+    brokers = await _admin(ctx, "GET", "/v1/brokers")
+    match = [b for b in brokers if str(b.get("internal_rpc_address", "")).split(".")[0] == pod]
+    if not match:
+        raise RuntimeError(f"Redpanda lists no broker at {pod}; its brokers are "
+                           f"{', '.join(str(b.get('internal_rpc_address')) for b in brokers)}")
+    await ctx.remember(pod=pod, broker_id=match[0]["node_id"], node=info.node)
+    ctx.emit(f"{pod} is broker ID {match[0]['node_id']}, on machine {info.node}")
+
+
+async def _leave_cluster(ctx, recover):
+    """Decommission the broker and wait until Redpanda no longer lists it.
+
+    recover: the broker is already stopped, so partitions that lived only on it are recreated empty.
+    """
+    broker, ns = ctx.params["broker_id"], render.namespace(ctx.definition.name)
+    stall, asked, recovered, best, left = ctx.settings.drain_stall_s, False, False, None, None
+    progressed = time.monotonic()
+    while True:
+        brokers = await _admin(ctx, "GET", "/v1/brokers")
+        me = next((b for b in brokers if b.get("node_id") == broker), None)
+        if me is None:
+            ctx.emit(f"broker {broker} has left the cluster")
+            return
+        if not asked and me.get("membership_status") != "draining":
+            await _admin(ctx, "PUT", f"/v1/brokers/{broker}/decommission")
+            ctx.emit(f"broker {broker}: decommission requested")
+        asked = True
+        if recover and not recovered:
+            runner = next((b.pod for b in (await _status(ctx)).brokers if b.ready and b.pod != ctx.params["pod"]), None)
+            if runner is None:
+                raise RuntimeError("no broker is ready to run the recovery command")
+            args = ["cluster", "partitions", "unsafe-recover", "--from-nodes", str(broker), "--no-confirm"]
+            code, output = await ctx.kube.rpk(ns, runner, args, ctx.settings.rpk_timeout_s)
+            ctx.emit(f"rpk {' '.join(args)} (exit {code})")
+            for line in output.splitlines()[-20:]:
+                ctx.emit(line)
+            recovered = True
+        try:
+            left = (await _admin(ctx, "GET", f"/v1/brokers/{broker}/decommission")).get("replicas_left")
+        except RuntimeError:
+            left = left                       # it may have just finished; the next look at the broker list says
+        if left is not None and (best is None or left < best):
+            best, progressed = left, time.monotonic()
+            ctx.emit(f"broker {broker}: {left} partition replicas left to move")
+        if time.monotonic() - progressed >= stall:
+            raise RuntimeError(_stalled(broker, left, stall, recover))
+        await asyncio.sleep(ctx.settings.poll_s)
+
+
+def _stalled(broker, left, stall, recover):
+    head = f"no progress for {stall / 60:.0f} min with {left} partition replicas still on broker {broker}."
+    if recover:
+        return (f"{head} The broker is stopped and its remaining partitions could not be recreated or moved; "
+                "a topic may need more brokers than are left. Retry keeps waiting.")
+    return (f"{head} The other brokers may have no room, or a topic may need more brokers than would be left. "
+            "The broker is still running and still draining: Retry keeps waiting. To give up its data, remove a "
+            f"broker again with 'Remove without draining' ticked. To cancel the drain: rpk cluster brokers recommission {broker}")
+
+
+async def drain_broker(ctx):
+    if ctx.params.get("skip_drain"):
+        ctx.emit("Skipped: this removal does not drain the broker first.")
+        return
+    await _leave_cluster(ctx, recover=False)
+
+
+async def stop_broker(ctx):
+    """Lower the broker count by one; the operator removes the highest-numbered pod."""
+    d, target, pod = ctx.definition, _target(ctx), ctx.params["pod"]
+    if d.brokers != target:
+        await ctx.save_definition(d.model_copy(update={"brokers": target}))
+    await apply_resource(ctx)
+    seen = [None]
+
+    def check(status, elapsed):
+        there = any(b.pod == pod for b in status.brokers)
+        now = (there, status.brokers_ready)
+        if now != seen[0]:
+            seen[0] = now
+            ctx.emit(f"{pod} {'still there' if there else 'gone'}; {status.brokers_ready} of {target} brokers ready")
+        return not there and status.brokers_ready >= target
+    last = await _poll(ctx, ctx.settings.broker_timeout_s, check)
+    if last is not None:
+        raise RuntimeError(f"{pod} was not removed, or the other brokers were not all ready, "
+                           f"after {ctx.settings.broker_timeout_s:.0f} s")
+
+
+async def discard_data(ctx):
+    if not ctx.params.get("skip_drain"):
+        ctx.emit("Nothing to discard: the broker was drained before it was stopped.")
+        return
+    ctx.emit("The broker was stopped without draining. Partitions that lived only on it are recreated empty.")
+    await _leave_cluster(ctx, recover=True)
+
+
+async def delete_volume(ctx):
+    """A StatefulSet keeps the claim of a pod it removes. Left behind, a later broker of the same number would
+    wait for ever on a volume whose machine is gone."""
+    ns, pod = render.namespace(ctx.definition.name), ctx.params["pod"]
+    await ctx.kube.delete_claim(ns, pod)
+    ctx.emit(f"volume claim of {pod} deleted")
+    start = time.monotonic()
+    while await ctx.kube.claim_volumes_left(ns, pod):
+        if time.monotonic() - start >= ctx.settings.volume_timeout_s:
+            ctx.emit("the volume is still listed; removing its record. The data is on local SSDs and goes with the machine.")
+            await ctx.kube.delete_claim_volumes(ns, pod)
+            return
+        await asyncio.sleep(ctx.settings.poll_s)
+
+
+async def delete_machine(ctx):
+    """Delete the one machine the broker ran on. Shrinking the pool any other way lets GKE choose the machine."""
+    d, node = ctx.definition, ctx.params.get("node")
+    if not node:
+        raise RuntimeError("the machine the broker ran on was not recorded, so no machine is deleted")
+    if node not in await ctx.kube.nodes(d.name):
+        ctx.emit(f"{node} is already gone")
+        return
+    if any(b.node == node for b in (await _status(ctx)).brokers):
+        raise RuntimeError(f"{node} still runs a broker, so it is not deleted. Nothing was removed.")
+    await ctx.cloud.delete_node(ctx.settings.project_id, ctx.zone, node, ctx.emit)
+    start = time.monotonic()
+    while node in await ctx.kube.nodes(d.name):
+        if time.monotonic() - start >= ctx.settings.node_timeout_s:
+            raise RuntimeError(f"{node} is still in the host cluster after {ctx.settings.node_timeout_s:.0f} s")
+        await asyncio.sleep(ctx.settings.poll_s)
+    ctx.emit(f"{node} deleted")
+
+
+async def shrink_reservation(ctx):
+    """Bring Terraform's node count and the reservation down to the brokers that are left."""
+    d = ctx.definition
+    machines = len(await ctx.kube.nodes(d.name))
+    if machines > d.brokers:
+        # Terraform would lower the pool's size and GKE would choose which machine goes: possibly a live broker's.
+        raise RuntimeError(f"the node pool has {machines} machines for {d.brokers} brokers, so it is not resized. "
+                           "The removed broker's machine must be deleted first.")
+    await ctx.terraform.apply(d.name, tf_variables(ctx, ctx.zone), ctx.emit)
+    ctx.emit("the reservation now covers only the brokers that are left")
+
+
+def add_brokers(cluster):
+    return [StepDef("Reserve capacity and add nodes", grow_nodes), StepDef("Wait for nodes", wait_for_nodes),
+            StepDef("Apply Redpanda resource", apply_resource), StepDef("Wait for brokers", wait_for_brokers)]
+
+
+def remove_broker(cluster):
+    return [StepDef("Find the broker", find_broker), StepDef("Drain the broker", drain_broker),
+            StepDef("Stop the broker", stop_broker), StepDef("Discard its data", discard_data),
+            StepDef("Delete its volume", delete_volume), StepDef("Delete its machine", delete_machine),
+            StepDef("Shrink the reservation", shrink_reservation)]
+
+
 def bring_up(cluster):
     return [StepDef("Reserve capacity and create nodes", reserve_and_create), StepDef("Wait for nodes", wait_for_nodes),
             StepDef("Create namespace", create_namespace), StepDef("Apply Redpanda resource", apply_resource),
@@ -183,8 +386,11 @@ def delete(cluster):
                                   StepDef("Delete Terraform state", forget_state)]
 
 
-def build_engine(kube, terraform, settings, flush_s=0.5):
-    engine = Engine(kube, terraform, settings, flush_s=flush_s)
+def build_engine(kube, terraform, settings, flush_s=0.5, cloud=None):
+    engine = Engine(kube, terraform, settings, flush_s=flush_s, cloud=cloud)
+    # A change that fails leaves the cluster as it is, running; the failed operation is shown and can be retried.
+    engine.register("add brokers", add_brokers, "changing", "running", failed_state="running")
+    engine.register("remove broker", remove_broker, "changing", "running", failed_state="running")
     engine.register("bring up", bring_up, "building", "running")
     engine.register("bring down", bring_down, "stopping", "defined")
     engine.register("delete", delete, "deleting", None)

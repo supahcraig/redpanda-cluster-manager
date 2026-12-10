@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     node_timeout_s: float = 900
     volume_timeout_s: float = 300
     shutdown_grace_s: float = 840   # under the chart's terminationGracePeriodSeconds (900)
+    drain_stall_s: float = 900      # a broker being drained that moves nothing for this long is reported as stuck
     poll_s: float = 5
 
     @property

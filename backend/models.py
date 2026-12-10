@@ -36,6 +36,8 @@ class Operation(Base):
     status: Mapped[str] = mapped_column(String(16), default="running")   # running, done, failed
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     done_state: Mapped[str] = mapped_column(String(16))
+    # What was asked for (a broker count, a flag) and what its steps remembered. Kept for a retry.
+    params: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 

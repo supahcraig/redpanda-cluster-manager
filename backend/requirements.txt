@@ -6,3 +6,6 @@ pyyaml==6.0.2
 httpx==0.27.2
 kubernetes==31.0.0
 pydantic-settings==2.6.1
+# Both come with the kubernetes client; pinned because cloud.py uses them directly.
+google-auth==2.63.1
+requests==2.34.2

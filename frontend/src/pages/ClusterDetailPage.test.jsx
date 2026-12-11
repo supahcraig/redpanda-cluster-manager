@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within, act } from '@testing-library/react'
+import { render, screen, waitFor, within, act, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { vi } from 'vitest'
@@ -121,6 +121,45 @@ test('connection details can be copied, and only show for a running cluster', as
   expect(conn).toHaveTextContent('cm-t1')
   await userEvent.click(within(conn).getByRole('button', { name: 'Copy seed brokers' }))
   expect(writeText).toHaveBeenCalledWith('10.2.0.8:31100,10.2.0.9:31100')
+})
+
+// The UI is served over plain HTTP at an IP address, where browsers do not provide navigator.clipboard.
+test('copying works where the browser has no clipboard API', async () => {
+  mock()
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+  let copied = null
+  document.execCommand = vi.fn(() => { copied = document.activeElement.value; return true })
+  show()
+  const conn = await waitFor(() => card('Connection'))
+  const button = await within(conn).findByRole('button', { name: 'Copy seed brokers' })
+  fireEvent.click(button)
+  await waitFor(() => expect(button).toHaveTextContent('Copied'))
+  expect(document.execCommand).toHaveBeenCalledWith('copy')
+  expect(copied).toBe('10.2.0.8:31100,10.2.0.9:31100')
+  expect(document.querySelector('textarea.copy-scratch')).toBeNull()
+})
+
+test('a copy the browser refuses says so', async () => {
+  mock()
+  Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+  document.execCommand = vi.fn(() => false)
+  show()
+  const conn = await waitFor(() => card('Connection'))
+  const button = await within(conn).findByRole('button', { name: 'Copy seed brokers' })
+  fireEvent.click(button)
+  await waitFor(() => expect(button).toHaveTextContent('Not copied'))
+})
+
+test('Console and Grafana are buttons at the top, each with its icon', async () => {
+  mock()
+  show()
+  const head = (await screen.findByRole('heading', { name: 't1' })).closest('.page-header')
+  const consoleLink = await within(head).findByRole('link', { name: /Console/ })
+  const grafana = within(head).getByRole('link', { name: /Grafana/ })
+  expect(grafana).toHaveAttribute('href', 'http://localhost:3000')
+  expect(grafana).toHaveAttribute('target', '_blank')
+  expect(consoleLink.querySelector('svg[data-icon="redpanda"]')).not.toBeNull()
+  expect(grafana.querySelector('svg[data-icon="grafana"]')).not.toBeNull()
 })
 
 test('a cluster that is down has no connection section', async () => {
@@ -246,6 +285,15 @@ test('a running cluster links to its Console in a new tab, at the top and under 
   expect(top).toHaveAttribute('href', 'http://198.51.100.9:9000')
   expect(top).toHaveAttribute('target', '_blank')
   expect(within(card('Connection')).getByRole('link', { name: /Console/ })).toHaveAttribute('href', 'http://198.51.100.9:9000')
+})
+
+test('a cluster that is adding or removing brokers keeps its Console links and Connection card', async () => {
+  mock(cluster({ state: 'changing' }))
+  show()
+  const head = (await screen.findByRole('heading', { name: 't1' })).closest('.page-header')
+  expect(await within(head).findByRole('link', { name: /Console/ })).toHaveAttribute('href', 'http://198.51.100.9:9000')
+  expect(within(card('Connection')).getByRole('link', { name: /Console/ })).toHaveAttribute('href', 'http://198.51.100.9:9000')
+  expect(card('Connection')).toHaveTextContent('10.2.0.8:31100')
 })
 
 test('a Console whose address is not ready says so, and has no link', async () => {

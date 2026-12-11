@@ -4,6 +4,7 @@ import {
   addBrokers, bringDown, bringUp, deleteCluster, getCluster, getConnection, getOperation, getResource, getStatus,
   listOperations, removeBroker, retry,
 } from '../api.js'
+import BrandIcon from '../components/BrandIcon.jsx'
 import BrokerControls from '../components/BrokerControls.jsx'
 import CopyField from '../components/CopyField.jsx'
 import OperationLog from '../components/OperationLog.jsx'
@@ -85,7 +86,8 @@ export default function ClusterDetailPage() {
       setStatus(st)
       setOperations(ops)
       setCurrent(ops.length ? await getOperation(ops[0].id) : null)
-      setConnection(c.state === 'running' ? await getConnection(id) : null)
+      // The brokers keep serving while brokers are added or removed, so the addresses stay on the page.
+      setConnection(['running', 'changing'].includes(c.state) ? await getConnection(id) : null)
       if (resourceFor.current !== c.state) {         // the applied resource only changes when the state does
         setResource(await getResource(id))
         resourceFor.current = c.state
@@ -133,7 +135,14 @@ export default function ClusterDetailPage() {
         </div>
         <div className="flex gap-8">
           {connection?.console?.url && (
-            <a className="btn btn-secondary" href={connection.console.url} target="_blank" rel="noopener noreferrer">Console ↗</a>
+            <a className="btn btn-secondary" href={connection.console.url} target="_blank" rel="noopener noreferrer">
+              <BrandIcon name="redpanda" />Console ↗
+            </a>
+          )}
+          {connection?.grafana_path && (
+            <a className="btn btn-secondary" href={connection.grafana_path} target="_blank" rel="noopener noreferrer">
+              <BrandIcon name="grafana" />Grafana ↗
+            </a>
           )}
           {actions.includes('up') && <button type="button" className="btn btn-primary" onClick={() => act(bringUp)}>Bring up</button>}
           {actions.includes('retry') && <button type="button" className="btn btn-primary" onClick={() => act(retry)}>Retry</button>}

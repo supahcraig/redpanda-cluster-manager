@@ -30,9 +30,27 @@ resource "helm_release" "kube_prometheus_stack" {
         # Scrape every namespace's ServiceMonitor and PodMonitor, not only this release's own.
         serviceMonitorSelectorNilUsesHelmValues = false
         podMonitorSelectorNilUsesHelmValues     = false
+        # Everything scraped in a namespace cm-<name> gets the label cluster="<name>". Redpanda's dashboard
+        # selects a cluster by that label, and the chart's ServiceMonitor cannot add it itself.
+        scrapeClasses = [{
+          name    = "default"
+          default = true
+          relabelings = [{
+            sourceLabels = ["__meta_kubernetes_namespace"]
+            regex        = "cm-(.+)"
+            targetLabel  = "cluster"
+            replacement  = "$1"
+          }]
+        }]
       }
     }
     grafana = {
+      # No login, as the UI has none: whoever can reach Grafana is an admin. Reaching it is what is
+      # controlled, by loadBalancerSourceRanges below or by a port-forward. No password is stored.
+      "grafana.ini" = {
+        auth             = { disable_login_form = true }
+        "auth.anonymous" = { enabled = true, org_role = "Admin" }
+      }
       service = local.exposed ? {
         type                     = "LoadBalancer"
         loadBalancerIP           = google_compute_address.grafana[0].address
@@ -44,6 +62,18 @@ resource "helm_release" "kube_prometheus_stack" {
       }
     }
   })]
+}
+
+# Redpanda's own dashboard. Grafana's sidecar loads any ConfigMap with this label, from any namespace.
+resource "kubernetes_config_map_v1" "redpanda_dashboards" {
+  metadata {
+    name      = "redpanda-dashboards"
+    namespace = helm_release.kube_prometheus_stack.namespace
+    labels    = { grafana_dashboard = "1" }
+  }
+  data = {
+    "redpanda-ops.json" = file("${path.module}/dashboards/redpanda-ops.json")
+  }
 }
 
 # The operator has RBAC for cert-manager resources and the GKE guide installs

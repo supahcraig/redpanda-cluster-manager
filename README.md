@@ -159,7 +159,7 @@ Apply the platform step again (`terraform -chdir=terraform/platform apply`, or `
 - Whoever can reach the URL can create and delete machines. Allow single addresses (`/32`), not office or VPN ranges you do not control. A `/0` is refused.
 - If your own address changes you are locked out until you apply again from the new one.
 - The traffic is plain HTTP.
-- Grafana's `admin` password is generated at install: `kubectl -n monitoring get secret kube-prometheus-stack-grafana -o jsonpath='{.data.admin-password}' | base64 -d`.
+- Grafana has no login either: whoever can reach its URL is an admin in it.
 
 **A port-forward, with nothing exposed.** This is the default. The first number is the port on your machine, and any free one will do.
 

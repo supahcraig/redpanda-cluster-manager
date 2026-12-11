@@ -122,3 +122,13 @@ def console_service(name, nodeport, address, allowed_cidrs):
     if address:
         spec["loadBalancerIP"] = address
     return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": CONSOLE_PUBLIC_SERVICE}, "spec": spec}
+
+
+# The dashboard the install ships (terraform/platform/dashboards/redpanda-ops.json) and its cluster variable.
+GRAFANA_DASHBOARD_UID = "FejE4c6nz"
+GRAFANA_CLUSTER_VARIABLE = "self_managed_cluster"
+
+
+def grafana_dashboard_url(grafana, name):
+    """Grafana, opened on Redpanda's dashboard with this cluster selected."""
+    return f"{grafana.rstrip('/')}/d/{GRAFANA_DASHBOARD_UID}/redpanda-ops-dashboard?var-{GRAFANA_CLUSTER_VARIABLE}={name}"

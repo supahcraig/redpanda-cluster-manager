@@ -242,7 +242,7 @@ async def connection(cluster_id: int, request: Request, db: AsyncSession = Depen
         "port_forward": f"kubectl -n {ns} port-forward svc/{render.CONSOLE_NAME} 8080:{render.CONSOLE_TARGET_PORT}",
     }
     return {"console": console, "seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
-            "grafana_path": grafana, "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
+            "grafana_path": render.grafana_dashboard_url(grafana, c.name), "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
 
 
 @router.get("/clusters/{cluster_id}/resource")

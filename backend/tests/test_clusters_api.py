@@ -136,7 +136,9 @@ async def test_connection_details_for_a_running_cluster(client):
     conn = (await client.get(f"/api/clusters/{cid}/connection")).json()
     assert conn["seed_brokers"] == "10.2.0.10:31100,10.2.0.11:31100,10.2.0.12:31100"
     assert conn["scrape_targets"] == "10.72.0.5:9644,10.72.1.5:9644,10.72.2.5:9644"
-    assert conn["grafana_path"] == "http://localhost:3000" and conn["namespace"] == "cm-t1"
+    # Grafana opens on the Redpanda dashboard with this cluster selected.
+    assert conn["grafana_path"] == "http://localhost:3000/d/FejE4c6nz/redpanda-ops-dashboard?var-self_managed_cluster=t1"
+    assert conn["namespace"] == "cm-t1"
 
 
 async def test_connection_details_are_empty_for_a_cluster_that_is_down(client):
@@ -408,3 +410,16 @@ async def test_a_change_that_changed_nothing_does_not_block_the_next(client):
     assert (await settle(client, r.json()))["status"] == "failed"           # still three brokers, one draining
     r = await client.post(f"/api/clusters/{cid}/brokers/remove", json={"skip_drain": True})
     assert r.status_code == 202 and (await settle(client, r.json()))["status"] == "done"
+
+
+def test_the_grafana_link_matches_the_dashboard_the_install_ships():
+    """The link names a dashboard by uid and a variable by name; both come from the file Terraform installs."""
+    import json
+    import pathlib
+    import render
+    shipped = json.loads((pathlib.Path(__file__).parents[2] / "terraform/platform/dashboards/redpanda-ops.json").read_text())
+    assert shipped["uid"] == render.GRAFANA_DASHBOARD_UID
+    variables = {v["name"]: v for v in shipped["templating"]["list"]}
+    assert render.GRAFANA_CLUSTER_VARIABLE in variables
+    # The variable lists the `cluster` label, which the install's Prometheus sets to the cluster's name.
+    assert variables[render.GRAFANA_CLUSTER_VARIABLE]["query"]["query"] == "label_values(up, cluster)"

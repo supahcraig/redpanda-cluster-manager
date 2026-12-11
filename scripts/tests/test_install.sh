@@ -14,6 +14,7 @@ cp VERSION "$WORK/VERSION" 2>/dev/null
 for tree in install platform; do
   # Checked on the copies, so your own terraform.tfvars (which git ignores) cannot fail it.
   mkdir -p "$WORK/terraform/$tree" && cp terraform/$tree/*.tf terraform/$tree/*.example "$WORK/terraform/$tree/"
+  [ -d terraform/$tree/dashboards ] && cp -R terraform/$tree/dashboards "$WORK/terraform/$tree/"
   terraform -chdir="$WORK/terraform/$tree" fmt -check >/dev/null 2>&1 && ok "$tree: fmt" || bad "$tree: terraform fmt -check"
   terraform -chdir="$WORK/terraform/$tree" init -backend=false -input=false >/dev/null 2>&1 || bad "$tree: terraform init"
   terraform -chdir="$WORK/terraform/$tree" validate >/dev/null 2>&1 && ok "$tree: validate" || bad "$tree: terraform validate: $(terraform -chdir="$WORK/terraform/$tree" validate -no-color 2>&1 | head -8)"
@@ -116,6 +117,21 @@ out="$("${T[@]}" --set 'service.allowedCIDRs[0]=0.0.0.0/0' 2>&1)"
 has "chart: refuses to open the UI to every address" "0.0.0.0/0"
 grep -q 'ui_allowed_cidrs' terraform/platform/variables.tf && grep -q 'ui_allow_my_ip' terraform/platform/variables.tf && ok "platform: the UI's allowed ranges are settable" || bad "platform: no ui_allowed_cidrs / ui_allow_my_ip"
 grep -q 'output "ui_url"' terraform/platform/*.tf && grep -q 'output "grafana_url"' terraform/platform/*.tf && ok "platform: prints the UI and Grafana URLs" || bad "platform: no ui_url / grafana_url outputs"
+# Grafana has no login, as the UI has none: the allowed ranges are the access control, and no password is stored anywhere.
+G="$(sed -n '/^resource "helm_release" "kube_prometheus_stack"/,/^}/p' terraform/platform/platform.tf)"
+echo "$G" | grep -q '"auth.anonymous" *= *{ *enabled *= *true, *org_role *= *"Admin" *}' && echo "$G" | grep -q 'disable_login_form *= *true' \
+  && ok "platform: Grafana opens without a login, as an admin" || bad "platform: Grafana still asks for a login"
+echo "$G" | grep -qi 'adminPassword' && bad "platform: a Grafana password is set in Terraform" || ok "platform: no Grafana password in Terraform"
+# Grafana ships Redpanda's dashboard, and every broker metric carries its cluster's name for the dashboard to select by.
+D=terraform/platform/dashboards
+python3 -c "import json,sys; d=json.load(open('$D/redpanda-ops.json')); sys.exit(0 if d['title'] and d['uid'] else 1)" 2>/dev/null \
+  && ok "dashboard: the Redpanda dashboard is valid JSON" || bad "dashboard: $D/redpanda-ops.json is missing or not a dashboard"
+[ "$(wc -c < "$D/redpanda-ops.json" 2>/dev/null || echo 9999999)" -lt 900000 ] && ok "dashboard: fits in a ConfigMap" || bad "dashboard: too large for a ConfigMap (1 MiB)"
+grep -Eq 'redpanda-data/observability.*[0-9a-f]{40}' "$D/SOURCE.md" 2>/dev/null && ok "dashboard: its source is pinned to a commit" || bad "dashboard: $D/SOURCE.md does not name a commit"
+grep -q 'grafana_dashboard *= *"1"' terraform/platform/platform.tf && grep -q 'dashboards/redpanda-ops.json' terraform/platform/platform.tf \
+  && ok "platform: installs the dashboard where Grafana's sidecar finds it" || bad "platform: the dashboard is not installed"
+echo "$G" | grep -q 'scrapeClasses' && echo "$G" | grep -q 'regex *= *"cm-(.+)"' && echo "$G" | grep -q 'targetLabel *= *"cluster"' \
+  && ok "platform: metrics from cm-<name> are labelled cluster=<name>" || bad "platform: no cluster label on broker metrics"
 git check-ignore -q terraform/platform/terraform.tfvars && [ -f terraform/platform/terraform.tfvars.example ] && ok "platform: has an example tfvars, and the real one is ignored" || bad "platform: no terraform.tfvars.example"
 
 # --- the example settings file ---

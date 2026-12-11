@@ -1,6 +1,7 @@
 variable "image_repository" {
-  description = "Where the control plane image is stored, without a tag: a registry the nodes can pull from, then the image name."
+  description = "Where the control plane image is pulled from, without a tag. The default is the image GitHub publishes for this repository; set it only to run an image you built yourself, from a registry the nodes can pull from."
   type        = string
+  default     = "ghcr.io/supahcraig/redpanda-cluster-manager"
 
   validation {
     condition     = can(regex("^[^@]*[^:@/]$", var.image_repository)) && !can(regex(":[^/]*$", var.image_repository))

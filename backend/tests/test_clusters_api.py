@@ -16,7 +16,8 @@ async def test_create_returns_definition_derived_values_and_port(client):
     assert r.status_code == 201, r.text
     body = r.json()
     assert body["state"] == "defined" and body["kafka_nodeport"] == 31100 and body["zone"] is None
-    assert body["derived"] == {"vcpus": 16, "cores": 14, "memory_gi": 48, "raw_gb": 1500, "pvc_gi": 1470}
+    assert body["derived"] == {"vcpus": 16, "cores": 14, "memory_gi": 48, "raw_gb": 1500, "pvc_gi": 1470,
+                               "disks": 4, "disk_gb": 375, "arch": "x86_64"}
     assert body["definition"]["name"] == "t1" and body["definition"]["zones"] == ["us-central1-c"]
 
 

@@ -13,10 +13,6 @@ import re
 import shutil
 import signal
 
-STOCKOUT_MARKERS = ("ZONE_RESOURCE_POOL_EXHAUSTED", "GCE_STOCKOUT", "does not have enough resources")
-RESERVATION = "google_compute_reservation.brokers"
-NODE_POOL = "google_container_node_pool.brokers"
-FIREWALL = "google_compute_firewall.clients[0]"
 LOCK_TIMEOUT = "-lock-timeout=30s"
 
 
@@ -34,21 +30,14 @@ class _Locked(TerraformError):
         self.lock_id = lock_id
 
 
-def import_ids(variables):
-    """Where each of a cluster's resources lives in GCP, for `terraform import`."""
-    name, project = variables["cluster_name"], variables["project_id"]
-    ids = {
-        RESERVATION: f"projects/{project}/zones/{variables['zone']}/reservations/cm-{name}-brokers",
-        NODE_POOL: f"{project}/{variables['host_cluster_location']}/{variables['host_cluster']}/cm-{name}",
-    }
-    if variables.get("client_cidrs"):
-        ids[FIREWALL] = f"projects/{project}/global/firewalls/cm-{name}-clients"
-    return ids
-
-
 class TerraformRunner:
-    def __init__(self, module_dir, work_root, bucket, binary="terraform"):
+    def __init__(self, module_dir, work_root, bucket, binary="terraform", cloud=None, region=""):
         self.module_dir, self.work_root, self.bucket, self.binary = module_dir, work_root, bucket, binary
+        self.region = region
+        if cloud is None:
+            from clouds import get_cloud
+            cloud = get_cloud()
+        self.cloud = cloud
         self._procs = set()
         self._stopping = False
 
@@ -105,9 +94,10 @@ class TerraformRunner:
                 raise _Locked(text, found.group(1) if found else None)
             # A stockout is the reservation being refused. The same words on any other resource are not one:
             # by then the reservation exists, and the zone must not be given up.
-            refused = [t for t, address in errors if any(m in t for m in STOCKOUT_MARKERS)
-                       and (address is None or address.startswith(RESERVATION))]
-            if refused or (not errors and any(m in text for m in STOCKOUT_MARKERS)):
+            markers = self.cloud.stockout_markers
+            refused = [t for t, address in errors if any(m in t for m in markers)
+                       and (address is None or address.startswith(self.cloud.reservation_address))]
+            if refused or (not errors and any(m in text for m in markers)):
                 raise Stockout(text)
             raise TerraformError(text)
         return "\n".join(captured)
@@ -127,16 +117,16 @@ class TerraformRunner:
                 raise TerraformError(str(again)) from None
 
     async def _init(self, work, cluster, emit):
-        await self._run(work, ["init", "-input=false", "-no-color", f"-backend-config=bucket={self.bucket}",
-                               f"-backend-config=prefix=clusters/{cluster}"], emit)
+        await self._run(work, ["init", "-input=false", "-no-color",
+                               *self.cloud.backend_config(self.bucket, cluster, self.region)], emit)
 
     async def _adopt(self, work, variables, emit):
-        """Bring into the state any of the cluster's resources that exist in GCP but are missing from it."""
+        """Bring into the state any of the cluster's resources that exist in the cloud but are missing from it."""
         try:
             in_state = set((await self._run(work, ["state", "list"], emit, capture=True)).split())
         except TerraformError:
             in_state = set()
-        for address, resource_id in import_ids(variables).items():
+        for address, resource_id in (await asyncio.to_thread(self.cloud.import_ids, variables)).items():   # AWS looks them up
             if address in in_state:
                 continue
             emit(f"adopting {address} if it exists ({resource_id})")

@@ -1,0 +1,340 @@
+{
+ "_source": "aws ec2 describe-instance-types and describe-instance-type-offerings, region us-east-2, read 2026-12-11. Families m7gd, i4i, i3en, im4gn. For CM_FAKE=1 and the tests only; a real install reads the EC2 API.",
+ "zones": [
+  "us-east-2a",
+  "us-east-2b",
+  "us-east-2c"
+ ],
+ "types": [
+  {
+   "name": "i3en.large",
+   "vcpus": 2,
+   "memory_mib": 16384,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 1250,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.xlarge",
+   "vcpus": 4,
+   "memory_mib": 32768,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 2500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.2xlarge",
+   "vcpus": 8,
+   "memory_mib": 65536,
+   "arch": "x86_64",
+   "disks": 2,
+   "disk_gb": 2500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.3xlarge",
+   "vcpus": 12,
+   "memory_mib": 98304,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.6xlarge",
+   "vcpus": 24,
+   "memory_mib": 196608,
+   "arch": "x86_64",
+   "disks": 2,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.12xlarge",
+   "vcpus": 48,
+   "memory_mib": 393216,
+   "arch": "x86_64",
+   "disks": 4,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.24xlarge",
+   "vcpus": 96,
+   "memory_mib": 786432,
+   "arch": "x86_64",
+   "disks": 8,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i3en.metal",
+   "vcpus": 96,
+   "memory_mib": 786432,
+   "arch": "x86_64",
+   "disks": 8,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": true
+  },
+  {
+   "name": "i4i.large",
+   "vcpus": 2,
+   "memory_mib": 16384,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 468,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.xlarge",
+   "vcpus": 4,
+   "memory_mib": 32768,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 937,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.2xlarge",
+   "vcpus": 8,
+   "memory_mib": 65536,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 1875,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.4xlarge",
+   "vcpus": 16,
+   "memory_mib": 131072,
+   "arch": "x86_64",
+   "disks": 1,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.8xlarge",
+   "vcpus": 32,
+   "memory_mib": 262144,
+   "arch": "x86_64",
+   "disks": 2,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.12xlarge",
+   "vcpus": 48,
+   "memory_mib": 393216,
+   "arch": "x86_64",
+   "disks": 3,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.16xlarge",
+   "vcpus": 64,
+   "memory_mib": 524288,
+   "arch": "x86_64",
+   "disks": 4,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.24xlarge",
+   "vcpus": 96,
+   "memory_mib": 786432,
+   "arch": "x86_64",
+   "disks": 6,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.32xlarge",
+   "vcpus": 128,
+   "memory_mib": 1048576,
+   "arch": "x86_64",
+   "disks": 8,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "i4i.metal",
+   "vcpus": 128,
+   "memory_mib": 1048576,
+   "arch": "x86_64",
+   "disks": 8,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": true
+  },
+  {
+   "name": "im4gn.large",
+   "vcpus": 2,
+   "memory_mib": 8192,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 937,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "im4gn.xlarge",
+   "vcpus": 4,
+   "memory_mib": 16384,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 1875,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "im4gn.2xlarge",
+   "vcpus": 8,
+   "memory_mib": 32768,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 3750,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "im4gn.4xlarge",
+   "vcpus": 16,
+   "memory_mib": 65536,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "im4gn.8xlarge",
+   "vcpus": 32,
+   "memory_mib": 131072,
+   "arch": "arm64",
+   "disks": 2,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "im4gn.16xlarge",
+   "vcpus": 64,
+   "memory_mib": 262144,
+   "arch": "arm64",
+   "disks": 4,
+   "disk_gb": 7500,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.medium",
+   "vcpus": 1,
+   "memory_mib": 4096,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 59,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.large",
+   "vcpus": 2,
+   "memory_mib": 8192,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 118,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.xlarge",
+   "vcpus": 4,
+   "memory_mib": 16384,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 237,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.2xlarge",
+   "vcpus": 8,
+   "memory_mib": 32768,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 474,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.4xlarge",
+   "vcpus": 16,
+   "memory_mib": 65536,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 950,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.8xlarge",
+   "vcpus": 32,
+   "memory_mib": 131072,
+   "arch": "arm64",
+   "disks": 1,
+   "disk_gb": 1900,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.12xlarge",
+   "vcpus": 48,
+   "memory_mib": 196608,
+   "arch": "arm64",
+   "disks": 2,
+   "disk_gb": 1425,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.16xlarge",
+   "vcpus": 64,
+   "memory_mib": 262144,
+   "arch": "arm64",
+   "disks": 2,
+   "disk_gb": 1900,
+   "nvme": true,
+   "metal": false
+  },
+  {
+   "name": "m7gd.metal",
+   "vcpus": 64,
+   "memory_mib": 262144,
+   "arch": "arm64",
+   "disks": 2,
+   "disk_gb": 1900,
+   "nvme": true,
+   "metal": true
+  }
+ ]
+}

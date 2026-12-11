@@ -5,10 +5,10 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-import shapes
+from clouds import get_cloud
+from clouds.base import DefinitionError
 
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,18}[a-z0-9])?$")  # at most 20: node pools are cm-<name>, limit 40
-ZONE_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$")
 ANY_ZONE = "any"
 
 
@@ -16,7 +16,7 @@ class ClusterDefinition(BaseModel):
     name: str
     machine_type: str
     brokers: int = Field(ge=1)
-    disks: int = Field(ge=1)
+    disks: Optional[int] = Field(default=None, ge=1)   # required where the cloud lets it be chosen (GCP)
     storage_type: Literal["local-nvme"] = "local-nvme"
     zones: list[str]
     redpanda_version: str = Field(min_length=1)
@@ -25,6 +25,9 @@ class ClusterDefinition(BaseModel):
     overrides: dict[str, Any] = {}
     cores: Optional[int] = Field(default=None, ge=1)
     memory_gi: Optional[int] = Field(default=None, ge=1)
+    # What the machine type has, recorded by the server when the definition is saved (AWS). With it, an existing
+    # cluster never depends on the cloud's catalogue being readable. Whatever a request puts here is replaced.
+    machine: Optional[dict[str, Any]] = None
 
     @field_validator("name")
     @classmethod
@@ -40,7 +43,7 @@ class ClusterDefinition(BaseModel):
             raise ValueError("multi-zone clusters are not supported yet: give exactly one zone")
         if len(v) != 1:
             raise ValueError("give exactly one zone, or 'any'")
-        if v[0] != ANY_ZONE and not ZONE_RE.match(v[0]):
+        if v[0] != ANY_ZONE and not get_cloud().zone_re.match(v[0]):
             raise ValueError(f"{v[0]!r} is not a zone name")
         return v
 
@@ -56,11 +59,22 @@ class ClusterDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _shape(self):
+        cloud = get_cloud()
         try:
-            shapes.derive(self.machine_type, self.disks)
-        except shapes.DefinitionError as e:
+            if self.disks is None:
+                self.disks = cloud.fixed_disks(self.machine_type)
+                if self.disks is None:
+                    raise DefinitionError("disks is required: the number of local NVMe disks per broker")
+            cloud.derive(self.machine_type, self.disks)
+            self.machine = cloud.record(self.machine_type)
+        except DefinitionError as e:
             raise ValueError(str(e)) from None
         return self
 
+    @classmethod
+    def stored(cls, data):
+        """A definition as it was saved. It was checked then, and loading it must not ask the cloud anything."""
+        return cls.model_construct(**data)
+
     def derived(self):
-        return shapes.derive(self.machine_type, self.disks)
+        return get_cloud().derive(self.machine_type, self.disks, recorded=self.machine)

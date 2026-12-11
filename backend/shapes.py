@@ -1,7 +1,8 @@
 """Broker machine shapes: what GCP offers and what Redpanda is given on each."""
 import math
 import re
-from dataclasses import asdict, dataclass
+
+from clouds.base import DefinitionError, Derived  # noqa: F401  (both are part of this module's interface)
 
 GB_PER_DISK = 375  # GCP sizes each local SSD at 375 GB
 MACHINE_RE = re.compile(r"^n2d-standard-(\d+)$")
@@ -16,22 +17,6 @@ ALLOWED_DISKS = {
     (64, 80): (4, 8, 16, 24),
     (96, 128, 224): (8, 16, 24),
 }
-
-
-class DefinitionError(ValueError):
-    pass
-
-
-@dataclass(frozen=True)
-class Derived:
-    vcpus: int
-    cores: int       # Redpanda cores: 2 vCPUs are left for the kubelet and daemonsets, but never fewer than 1
-    memory_gi: int   # Redpanda container memory: 3 Gi per vCPU
-    raw_gb: int
-    pvc_gi: int      # the striped volume less 2% for LVM metadata
-
-    def as_dict(self):
-        return asdict(self)
 
 
 def allowed_disks(vcpus):
@@ -60,4 +45,6 @@ def derive(machine_type, disks):
             f"allowed counts are {', '.join(map(str, counts))}"
         )
     raw = disks * GB_PER_DISK
-    return Derived(vcpus=vcpus, cores=max(1, vcpus - 2), memory_gi=3 * vcpus, raw_gb=raw, pvc_gi=math.floor(raw * 0.98))
+    # Memory: 3 Gi per vCPU, of the 4 GB an N2D standard machine has.
+    return Derived(vcpus=vcpus, cores=max(1, vcpus - 2), memory_gi=3 * vcpus, raw_gb=raw, pvc_gi=math.floor(raw * 0.98),
+                   disks=disks, disk_gb=GB_PER_DISK)

@@ -24,6 +24,11 @@ export default function Layout({ children }) {
         <div className="nav-section-label">Infrastructure</div>
 
         <div className="nav-links">
+          {meta?.cloud === 'aws' && (
+            <NavLink to="/families" className={({ isActive }) => 'nav-link' + (isActive ? ' active' : '')}>
+              Machine families
+            </NavLink>
+          )}
           <NavLink to="/settings" className={({ isActive }) => 'nav-link' + (isActive ? ' active' : '')}>
             Settings
           </NavLink>

@@ -24,6 +24,9 @@ async function request(method, path, body) {
 }
 
 export const getMeta = () => request('GET', '/meta')
+export const listFamilies = () => request('GET', '/families')
+export const addFamily = (name) => request('POST', '/families', { name })
+export const removeFamily = (name) => request('DELETE', `/families/${name}`)
 
 export const listClusters = () => request('GET', '/clusters')
 export const getCluster = (id) => request('GET', `/clusters/${id}`)

@@ -19,7 +19,7 @@ router = APIRouter()
 
 
 def view(c: Cluster):
-    defn = ClusterDefinition(**c.definition)
+    defn = ClusterDefinition.stored(c.definition)
     return {
         "id": c.id, "name": c.name, "state": c.state, "kafka_nodeport": c.kafka_nodeport, "zone": c.zone,
         "definition": defn.model_dump(), "derived": defn.derived().as_dict(),
@@ -206,7 +206,7 @@ async def get_operation(operation_id: int, db: AsyncSession = Depends(get_db)):
 
 
 async def live_status(request, c):
-    defn = ClusterDefinition(**c.definition)
+    defn = ClusterDefinition.stored(c.definition)
     return await request.app.state.engine.kube.status(render.namespace(c.name), c.name, defn.brokers)
 
 
@@ -249,7 +249,7 @@ async def connection(cluster_id: int, request: Request, db: AsyncSession = Depen
 async def resource(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
     """The Redpanda resource in use: as applied if the cluster is up, else as it would be applied."""
     c = await load(db, cluster_id)
-    defn = ClusterDefinition(**c.definition)
+    defn = ClusterDefinition.stored(c.definition)
     rendered, ignored = render.redpanda_resource(defn, defn.derived(), c.kafka_nodeport)
     k = request.app.state.engine.kube
     applied = await k.get_redpanda(render.namespace(c.name))

@@ -3,10 +3,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { createCluster, getCluster, updateCluster } from '../api.js'
 import KeyValueRows from '../components/KeyValueRows.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
-import { capacity } from '../lib/format.js'
+import { awsBroker, capacity, sizeLabel, startingSize } from '../lib/format.js'
 import { flatToRows, nestedToRows, rowsToFlat, rowsToNested } from '../lib/kv.js'
 
-const EMPTY = { name: '', vcpus: 16, disks: 2, brokers: 3, zone: 'any', version: '', cidrs: '', cores: '', memory: '' }
+const EMPTY = { name: '', machineType: '', vcpus: 16, disks: 2, brokers: 3, zone: 'any', version: '', cidrs: '', cores: '', memory: '' }
 
 export default function ClusterFormPage() {
   const { id } = useParams()
@@ -18,18 +18,21 @@ export default function ClusterFormPage() {
   const [loaded, setLoaded] = useState(!id)
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(null)      // when editing: what the cluster's machine type has, as the backend derived it
 
   useEffect(() => {
     if (!id) return
     getCluster(id).then(c => {
       const d = c.definition
       setForm({
-        name: d.name, vcpus: Number(d.machine_type.replace('n2d-standard-', '')), disks: d.disks, brokers: d.brokers,
+        name: d.name, machineType: d.machine_type, vcpus: Number(d.machine_type.replace('n2d-standard-', '')) || 16,
+        disks: d.disks, brokers: d.brokers,
         zone: d.zones[0], version: d.redpanda_version, cidrs: d.client_cidrs.join(', '),
         cores: d.cores ?? '', memory: d.memory_gi ?? '',
       })
       setProperties(flatToRows(d.cluster_properties))
       setOverrides(nestedToRows(d.overrides))
+      setSaved({ type: d.machine_type, ...c.derived })
       setLoaded(true)
     }).catch(e => setError(e.message))
   }, [id])
@@ -41,6 +44,16 @@ export default function ClusterFormPage() {
     setPrefilled(true)
     if (meta.default_client_cidrs?.length) setForm(f => (f.cidrs ? f : { ...f, cidrs: meta.default_client_cidrs.join(', ') }))
   }, [id, meta, prefilled])
+
+  // AWS: the machine is an instance type, chosen as a family and a size. Its disks are part of the type.
+  const isAws = meta?.cloud === 'aws'
+  const families = useMemo(() => meta?.families || [], [meta])
+  const family = form.machineType.split('.')[0]
+  const listed = families.find(f => f.name === family)
+  const size = listed?.sizes.find(s => s.type === form.machineType)
+  useEffect(() => {
+    if (isAws && !id && !form.machineType && families.length) setForm(f => ({ ...f, machineType: startingSize(families[0]) }))
+  }, [isAws, id, form.machineType, families])
 
   const allowed = useMemo(() => meta?.allowed_disks?.[form.vcpus] || [], [meta, form.vcpus])
   const version = form.version || meta?.redpanda_versions?.[0] || ''
@@ -57,8 +70,8 @@ export default function ClusterFormPage() {
     setError(null)
     setSaving(true)
     const definition = {
-      name: form.name.trim(), machine_type: `n2d-standard-${form.vcpus}`, brokers: Number(form.brokers),
-      disks: Number(form.disks), storage_type: 'local-nvme', zones: [form.zone], redpanda_version: version,
+      name: form.name.trim(), machine_type: isAws ? form.machineType : `n2d-standard-${form.vcpus}`, brokers: Number(form.brokers),
+      ...(isAws ? {} : { disks: Number(form.disks) }), storage_type: 'local-nvme', zones: [form.zone], redpanda_version: version,
       client_cidrs: form.cidrs.split(',').map(s => s.trim()).filter(Boolean),
       cluster_properties: rowsToFlat(properties), overrides: rowsToNested(overrides),
       cores: form.cores === '' ? null : Number(form.cores), memory_gi: form.memory === '' ? null : Number(form.memory),
@@ -75,6 +88,14 @@ export default function ClusterFormPage() {
   if (!meta || !loaded) return error ? <div className="alert alert-error">{error}</div> : <div className="text-muted">Loading…</div>
 
   const raw = form.disks * diskGb
+  // What each broker gets. GCP: N2D standard, 4 GB and 3 Gi for Redpanda per vCPU. AWS: from the size, or, for a type
+  // whose family is no longer listed, what the backend derived when the cluster was saved.
+  const broker = !isAws
+    ? { vcpus: form.vcpus, cores: Math.max(1, form.vcpus - 2), memory: form.vcpus * 3, raw, volume: Math.floor(raw * 0.98) }
+    : size ? awsBroker(size)
+      : saved?.type === form.machineType ? { vcpus: saved.vcpus, cores: saved.cores, memory: saved.memory_gi, raw: saved.raw_gb, volume: saved.pvc_gi }
+        : { vcpus: 0, cores: 0, memory: 0, raw: 0, volume: 0 }
+  const blocked = isAws && (!!meta.catalogue_error || !form.machineType)
   const field = (name) => ({ id: name, value: form[name], onChange: e => setForm(f => ({ ...f, [name]: e.target.value })) })
 
   return (
@@ -84,6 +105,11 @@ export default function ClusterFormPage() {
       </div>
 
       {error && <div className="alert alert-error">{error}</div>}
+      {isAws && meta.catalogue_error && (
+        <div className="alert alert-error" role="alert">
+          The list of EC2 instance types could not be read, so a machine cannot be chosen: {meta.catalogue_error}
+        </div>
+      )}
 
       <div className="card mb-16">
         <div className="card-header">Cluster</div>
@@ -119,6 +145,37 @@ export default function ClusterFormPage() {
       <div className="card mb-16">
         <div className="card-header">Brokers</div>
         <div className="card-body">
+          {isAws && (
+            <div className="form-row">
+              <div className="form-group flex-1">
+                <label className="form-label" htmlFor="family">Family</label>
+                <select className="form-select" id="family" value={family}
+                  onChange={e => setForm(f => ({ ...f, machineType: startingSize(families.find(x => x.name === e.target.value)) }))}>
+                  {!listed && family && <option value={family}>{family}</option>}
+                  {families.map(f => <option key={f.name} value={f.name}>{f.name}</option>)}
+                </select>
+                <div className="form-hint">
+                  {!listed && family
+                    ? `${family} is no longer in the list of machine families. This cluster keeps it; choosing another family replaces it.`
+                    : 'The list is on the Machine families page.'}
+                </div>
+              </div>
+              <div className="form-group flex-1" style={{ flex: 2 }}>
+                <label className="form-label" htmlFor="size">Size</label>
+                <select className="form-select" id="size" value={form.machineType}
+                  onChange={e => setForm(f => ({ ...f, machineType: e.target.value }))}>
+                  {!listed && form.machineType && <option value={form.machineType}>{form.machineType}</option>}
+                  {(listed?.sizes || []).map(s => <option key={s.type} value={s.type}>{s.type}: {sizeLabel(s)}</option>)}
+                </select>
+                <div className="form-hint">The instance type decides the disks. They are striped into one volume.</div>
+              </div>
+              <div className="form-group flex-1">
+                <label className="form-label" htmlFor="brokers">Brokers</label>
+                <input className="form-input" type="number" min="1" required {...field('brokers')} />
+              </div>
+            </div>
+          )}
+          {!isAws && (
           <div className="form-row">
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="vcpus">Machine type</label>
@@ -143,23 +200,24 @@ export default function ClusterFormPage() {
               <div className="form-hint">Only the counts GCP offers for this machine size. They are striped into one volume.</div>
             </div>
           </div>
+          )}
 
           <div className="section-label mt-16">What each broker gets</div>
           <div className="derived-grid" data-testid="derived">
-            <div className="metric-card"><div className="metric-label">Redpanda cores</div><div className="metric-value">{form.cores || Math.max(1, form.vcpus - 2)} cores</div></div>
-            <div className="metric-card"><div className="metric-label">Redpanda memory</div><div className="metric-value">{form.memory || form.vcpus * 3} Gi</div></div>
-            <div className="metric-card"><div className="metric-label">Raw local NVMe</div><div className="metric-value">{raw.toLocaleString('en-US')} GB</div></div>
-            <div className="metric-card"><div className="metric-label">Data volume</div><div className="metric-value">{Math.floor(raw * 0.98).toLocaleString('en-US')} Gi</div></div>
+            <div className="metric-card"><div className="metric-label">Redpanda cores</div><div className="metric-value">{form.cores || broker.cores} cores</div></div>
+            <div className="metric-card"><div className="metric-label">Redpanda memory</div><div className="metric-value">{form.memory || broker.memory} Gi</div></div>
+            <div className="metric-card"><div className="metric-label">Raw local NVMe</div><div className="metric-value">{broker.raw.toLocaleString('en-US')} GB</div></div>
+            <div className="metric-card"><div className="metric-label">Data volume</div><div className="metric-value">{broker.volume.toLocaleString('en-US')} Gi</div></div>
           </div>
 
           <div className="form-row mt-16">
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="cores">Redpanda cores (optional)</label>
-              <input className="form-input" type="number" min="1" placeholder={`${Math.max(1, form.vcpus - 2)}`} {...field('cores')} />
+              <input className="form-input" type="number" min="1" placeholder={`${broker.cores}`} {...field('cores')} />
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="memory">Redpanda memory in Gi (optional)</label>
-              <input className="form-input" type="number" min="1" placeholder={`${form.vcpus * 3}`} {...field('memory')} />
+              <input className="form-input" type="number" min="1" placeholder={`${broker.memory}`} {...field('memory')} />
             </div>
           </div>
         </div>
@@ -204,7 +262,7 @@ export default function ClusterFormPage() {
       </div>
 
       <div className="flex gap-8">
-        <button type="submit" className="btn btn-primary" disabled={saving}>Save definition</button>
+        <button type="submit" className="btn btn-primary" disabled={saving || blocked}>Save definition</button>
         <button type="button" className="btn btn-ghost" onClick={() => navigate(id ? `/clusters/${id}` : '/')}>Cancel</button>
       </div>
     </form>

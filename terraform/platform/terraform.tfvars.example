@@ -1,8 +1,8 @@
 # Copy to terraform.tfvars (which git ignores).
 
-# Where the control plane image is stored, without a tag. Set once.
-# The tag is the version in the VERSION file at the top of the repository.
-image_repository = "us-central1-docker.pkg.dev/your-project-id/cluster-manager/cluster-manager"
+# The control plane image is the one GitHub publishes for this repository, at the version in the VERSION file.
+# Set this only to run an image you built yourself; `make deploy` then builds and pushes it to this address.
+# image_repository = "us-central1-docker.pkg.dev/your-project-id/cluster-manager/cluster-manager"
 
 # Put the UI and Grafana on load balancers, reachable only from these addresses.
 # With neither set, both stay inside the cluster and are reached by kubectl port-forward.

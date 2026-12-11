@@ -50,3 +50,16 @@ class Step(Base):
     name: Mapped[str] = mapped_column(String(80))
     status: Mapped[str] = mapped_column(String(16), default="pending")   # pending, running, done, failed
     output: Mapped[str] = mapped_column(Text, default="")
+
+
+class MachineFamily(Base):
+    """A machine family brokers may be placed on (AWS). What its sizes have is read from the cloud, not kept here."""
+    __tablename__ = "machine_families"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class Flag(Base):
+    """Things the app has done once and must not do again."""
+    __tablename__ = "flags"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)

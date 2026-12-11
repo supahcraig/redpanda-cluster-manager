@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (which git ignores).
+
+# The control plane image is the one GitHub publishes for this repository, at the version in the VERSION file.
+# Set this only to run an image you built yourself; `make deploy` then builds and pushes it to this address.
+# image_repository = "<account id>.dkr.ecr.us-east-2.amazonaws.com/cluster-manager"
+
+# Put the UI and Grafana on load balancers, reachable only from these addresses.
+# With neither set, both stay inside the cluster and are reached by kubectl port-forward.
+# The UI has no login: whoever can reach it can create and delete machines.
+# ui_allow_my_ip = true # the address this apply is run from
+# ui_allowed_cidrs = ["203.0.113.7/32"] # anyone else you hand the URL to
+
+# The EC2 families offered the first time the app starts. After that, change the list in the UI.
+# machine_families = ["m7gd", "i4i"]

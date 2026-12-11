@@ -218,7 +218,7 @@ class FakeCloud:
     def __init__(self, kube=None):
         self.kube, self.deleted, self.fail = kube, [], None
 
-    async def delete_node(self, project, zone, node, emit):
+    async def delete_node(self, settings, zone, node, emit, provider_id=None):
         self.deleted.append(node)
         if self.fail:
             raise RuntimeError(self.fail)

@@ -1,7 +1,7 @@
 # The control plane image. Required, with an exact tag or digest.
 image: ""
 
-# GCP service account the pod acts as through Workload Identity (the install's output).
+# GCP only: the service account the pod acts as through Workload Identity (the install's output). Leave empty on AWS.
 gcpServiceAccount: ""
 
 # CM_* environment variables. terraform/platform fills these from the install's outputs.

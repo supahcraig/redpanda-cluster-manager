@@ -1,0 +1,55 @@
+name: Build and publish the control plane image
+
+# Every install pulls ghcr.io/<owner>/redpanda-cluster-manager:<VERSION>, so nobody builds or pushes an image by hand.
+# A release is: change the VERSION file and merge to main. A version that is already published is never replaced,
+# so nodes that have pulled it and nodes that have not always run the same thing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/redpanda-cluster-manager
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Choose the tags
+        id: tags
+        run: |
+          version="$(cat VERSION | tr -d '[:space:]')"
+          test -n "$version" -a "$version" != latest || { echo "VERSION must be an exact version"; exit 1; }
+          tags="$IMAGE:${{ github.sha }}"
+          if docker buildx imagetools inspect "$IMAGE:$version" >/dev/null 2>&1; then
+            echo "::warning::$version is already published and is not replaced. Change the VERSION file to publish this commit as a release."
+          else
+            tags="$tags,$IMAGE:$version"
+          fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          platforms: linux/amd64 # the host cluster's system nodes, on both clouds
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

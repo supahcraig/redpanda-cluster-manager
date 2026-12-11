@@ -145,6 +145,15 @@ async def _sync(func, *args, **kwargs):
     return await asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
 
 
+def ingress_address(service):
+    """Where a LoadBalancer Service can be reached from outside, once it has been given an address.
+    GCP assigns an IP; AWS assigns a DNS name and no IP."""
+    if service is None or not service.status.load_balancer:
+        return None
+    ingress = service.status.load_balancer.ingress or []
+    return (ingress[0].ip or ingress[0].hostname) if ingress else None
+
+
 class Kube:
     """The real cluster, through the in-cluster service account."""
 
@@ -294,8 +303,7 @@ class Kube:
         from render import CONSOLE_NAME, CONSOLE_PUBLIC_SERVICE
         found = await self._ignore_missing(self.custom.get_namespaced_custom_object, namespace=ns, name=CONSOLE_NAME, **CONSOLE_CRD)
         service = await self._ignore_missing(self.core.read_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns)
-        ingress = (service.status.load_balancer.ingress or []) if service is not None and service.status.load_balancer else []
-        return {"exists": found is not None, "address": ingress[0].ip if ingress else None}
+        return {"exists": found is not None, "address": ingress_address(service)}
 
     async def rpk(self, ns, pod, args, timeout_s):
         """Run `rpk <args>` in a broker pod, where rpk is already set up for the cluster. Returns (exit code, output)."""

@@ -57,3 +57,19 @@ export function zoneSentence(cluster) {
   if (asked === 'any') return cluster.zone ? `Any zone, secured in ${cluster.zone}` : 'Any zone (chosen at bring-up)'
   return asked
 }
+
+// What an EC2 size comes with: "16 vCPUs, 128 GiB, 1 × 3,750 GB NVMe, x86_64".
+export const sizeLabel = (s) =>
+  `${s.vcpus} vCPUs, ${s.memory_gib} GiB, ${s.disks} × ${s.disk_gb.toLocaleString('en-US')} GB NVMe, ${s.arch}`
+
+// What Redpanda is given on an EC2 size. The backend (clouds/aws.py) has the same rules and is the authority.
+export function awsBroker(s) {
+  const raw = s.disks * s.disk_gb
+  return {
+    vcpus: s.vcpus, cores: Math.max(1, s.vcpus - 2), memory: Math.floor(s.memory_gib * 0.75), raw,
+    volume: Math.floor(raw * 1e9 / 2 ** 30 * 0.98),     // EC2's GB are 10^9 bytes; a volume's Gi are 2^30
+  }
+}
+
+// The size a new cluster starts on: 16 vCPUs if the family has one, as the GCP form does.
+export const startingSize = (family) => (family?.sizes.find(s => s.vcpus === 16) || family?.sizes[0])?.type || ''

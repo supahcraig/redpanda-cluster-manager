@@ -17,8 +17,11 @@ RUN curl -fsSLO "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/t
  && grep " terraform_${TERRAFORM_VERSION}_linux_${TARGETARCH}.zip$" "terraform_${TERRAFORM_VERSION}_SHA256SUMS" | sha256sum -c - \
  && unzip -q "terraform_${TERRAFORM_VERSION}_linux_${TARGETARCH}.zip" terraform -d /usr/local/bin
 # Copy the pinned providers into the image, so the pod needs no registry access at run time.
+# One image serves both clouds, so it carries both cluster modules and both providers.
 COPY terraform/cluster/ /app/terraform/cluster/
-RUN terraform -chdir=/app/terraform/cluster providers mirror /opt/terraform-providers
+COPY terraform/aws/cluster/ /app/terraform/aws/cluster/
+RUN terraform -chdir=/app/terraform/cluster providers mirror /opt/terraform-providers \
+ && terraform -chdir=/app/terraform/aws/cluster providers mirror /opt/terraform-providers
 
 # ─── Stage 3: runtime ────────────────────────────────────────────────────────
 FROM python:3.11.11-slim AS runtime
@@ -28,8 +31,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY --from=terraform /usr/local/bin/terraform /usr/local/bin/terraform
 COPY --from=terraform /opt/terraform-providers /opt/terraform-providers
 COPY terraform/cluster/ /app/terraform/cluster/
+COPY terraform/aws/cluster/ /app/terraform/aws/cluster/
 COPY backend/*.py ./
 COPY backend/routers/ ./routers/
+COPY backend/clouds/ ./clouds/
 COPY backend/templates/ ./templates/
 COPY --from=frontend-builder /frontend/build ./static
 # Terraform installs providers only from the copy in the image.

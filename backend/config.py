@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="CM_")
 
     db_path: str = "/data/cluster_manager.db"
+    cloud: str = "gcp"              # which cloud this install manages
     project_id: str = ""
     region: str = ""
     zones: str = ""                 # comma-separated zones of the region, in the order "any zone" tries them
@@ -15,6 +16,11 @@ class Settings(BaseSettings):
     host_cluster_location: str = ""
     state_bucket: str = ""
     node_service_account: str = ""
+    # AWS only
+    machine_families: str = "m7gd,i4i"   # seeds the family list the first time the app starts
+    subnet_ids: str = ""                 # zone=subnet-id pairs, comma-separated: the private subnet brokers use in each zone
+    node_instance_profile: str = ""
+    host_security_group: str = ""
     grafana_url: str = "http://localhost:3000"   # reached by port-forward, as the OMB UI's is
     redpanda_versions: str = "v26.3.1"
     ui_address: str = ""            # the reserved address the UI's load balancer uses; each Console gets a port on it
@@ -37,6 +43,10 @@ class Settings(BaseSettings):
     @property
     def zone_list(self):
         return [z.strip() for z in self.zones.split(",") if z.strip()]
+
+    @property
+    def machine_family_list(self):
+        return [f.strip() for f in self.machine_families.split(",") if f.strip()]
 
     @property
     def default_client_cidr_list(self):

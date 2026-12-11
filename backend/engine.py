@@ -181,7 +181,7 @@ class Engine:
                 op = await db.get(Operation, op_id)
                 rows = (await db.execute(select(Step).where(Step.operation_id == op_id).order_by(Step.idx))).scalars().all()
                 todo = [(row.id, steps[row.idx]) for row in rows if row.status != "done"]
-                ctx = Ctx(cluster_id=cluster_id, definition=ClusterDefinition(**cluster.definition),
+                ctx = Ctx(cluster_id=cluster_id, definition=ClusterDefinition.stored(cluster.definition),
                           nodeport=cluster.kafka_nodeport, zone=cluster.zone, emit=lambda line: None,
                           kube=self.kube, terraform=self.terraform, settings=self.settings,
                           write_retry_s=self.write_retry_s, operation_id=op_id, params=dict(op.params or {}),

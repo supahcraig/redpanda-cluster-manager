@@ -8,7 +8,9 @@ from fastapi import FastAPI
 import database
 from config import get_settings
 from operations import build_engine
+import families
 from routers import clusters, meta
+from routers import families as families_router
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(name)s:%(message)s")
 logger = logging.getLogger(__name__)
@@ -27,9 +29,10 @@ def make_engine(settings):
         from kube import Kube
         from terraform_runner import TerraformRunner
         kube = Kube()
-        from cloud import Cloud
-        terraform = TerraformRunner(settings.module_dir, settings.work_root, settings.state_bucket)
-        cloud = Cloud()
+        from clouds import get_cloud
+        cloud = get_cloud()
+        terraform = TerraformRunner(settings.module_dir, settings.work_root, settings.state_bucket,
+                                    cloud=cloud, region=settings.region)
     return build_engine(kube, terraform, settings, cloud=cloud)
 
 
@@ -52,6 +55,7 @@ async def ensure_consoles(engine):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await database.init_db()
+    await families.seed()
     await app.state.engine.recover()
     consoles = asyncio.create_task(ensure_consoles(app.state.engine))
     yield
@@ -67,6 +71,7 @@ def create_app():
     app.state.engine = make_engine(get_settings())
     app.include_router(clusters.router, prefix="/api", tags=["clusters"])
     app.include_router(meta.router, prefix="/api", tags=["meta"])
+    app.include_router(families_router.router, prefix="/api", tags=["families"])
     if os.path.isdir(STATIC_DIR):
         mount_frontend(app)
     return app

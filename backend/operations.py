@@ -6,25 +6,19 @@ import render
 from engine import Engine, StepDef
 from kube import RESOURCE_NAME
 from schemas import ANY_ZONE
+from clouds import get_cloud
 from terraform_runner import Stockout
 
 
 def tf_variables(ctx, zone, definition=None):
-    s, d = ctx.settings, definition or ctx.definition
-    return {
-        "project_id": s.project_id, "region": s.region, "zone": zone, "vpc_id": s.vpc_id,
-        "host_cluster": s.host_cluster, "host_cluster_location": s.host_cluster_location,
-        "node_service_account": s.node_service_account,
-        "cluster_name": d.name, "machine_type": d.machine_type, "broker_count": d.brokers,
-        "local_ssd_count": d.disks, "kafka_nodeport": ctx.nodeport, "client_cidrs": d.client_cidrs,
-    }
+    return get_cloud().tf_variables(ctx.settings, definition or ctx.definition, zone, ctx.nodeport)
 
 
 def candidate_zones(ctx):
     if ctx.zone:                              # already secured by an earlier attempt: never move
         return [ctx.zone]
     if ctx.definition.zones == [ANY_ZONE]:
-        return ctx.settings.zone_list
+        return get_cloud().candidate_zones(ctx.settings, ctx.definition.machine_type)
     return list(ctx.definition.zones)
 
 
@@ -337,7 +331,7 @@ async def delete_machine(ctx):
         return
     if any(b.node == node for b in (await _status(ctx)).brokers):
         raise RuntimeError(f"{node} still runs a broker, so it is not deleted. Nothing was removed.")
-    await ctx.cloud.delete_node(ctx.settings.project_id, ctx.zone, node, ctx.emit)
+    await ctx.cloud.delete_node(ctx.settings, ctx.zone, node, ctx.emit)
     start = time.monotonic()
     while node in await ctx.kube.nodes(d.name):
         if time.monotonic() - start >= ctx.settings.node_timeout_s:

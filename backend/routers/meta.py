@@ -1,6 +1,8 @@
+import asyncio
+
 from fastapi import APIRouter
 
-import shapes
+from clouds import get_cloud
 from config import get_settings
 
 router = APIRouter()
@@ -9,10 +11,10 @@ router = APIRouter()
 @router.get("/meta")
 async def meta():
     s = get_settings()
+    machines = await asyncio.to_thread(get_cloud().meta)     # on AWS this may read the EC2 API
     return {
-        "machine_sizes": shapes.machine_sizes(),
-        "allowed_disks": {str(size): list(shapes.allowed_disks(size)) for size in shapes.machine_sizes()},
-        "disk_gb": shapes.GB_PER_DISK,
+        "cloud": get_cloud().name,
+        **machines,
         "project_id": s.project_id,
         "region": s.region,
         "zones": s.zone_list,

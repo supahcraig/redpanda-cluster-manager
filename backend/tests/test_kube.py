@@ -121,3 +121,15 @@ def test_exit_code_is_read_from_the_exec_status():
     assert exit_code({"status": "Failure", "reason": "NonZeroExitCode",
                       "details": {"causes": [{"reason": "ExitCode", "message": "1"}]}}) == 1
     assert exit_code({"status": "Failure", "message": "container not found"}) is None
+
+
+def test_a_load_balancers_address_is_its_ip_or_on_aws_its_dns_name():
+    """GCP gives a load balancer an IP; AWS gives it a DNS name and no IP."""
+    from types import SimpleNamespace as N
+    from kube import ingress_address
+    service = lambda *ingress: N(status=N(load_balancer=N(ingress=list(ingress) or None)))   # noqa: E731
+    assert ingress_address(service(N(ip="198.51.100.9", hostname=None))) == "198.51.100.9"
+    assert ingress_address(service(N(ip=None, hostname="a1b2.us-east-2.elb.amazonaws.com"))) == "a1b2.us-east-2.elb.amazonaws.com"
+    assert ingress_address(service()) is None                      # not assigned yet
+    assert ingress_address(None) is None                           # no service at all
+    assert ingress_address(N(status=N(load_balancer=None))) is None

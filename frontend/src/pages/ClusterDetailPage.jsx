@@ -160,7 +160,8 @@ export default function ClusterDetailPage() {
           <Grid rows={[
             ['Machine type', d.machine_type],
             ['Brokers', d.brokers],
-            ['Local NVMe per broker', capacity(d.disks)],
+            ['Local NVMe per broker', capacity(cluster.derived.disks || d.disks, cluster.derived.disk_gb || undefined)],
+            ...(meta?.cloud === 'aws' ? [['Architecture', cluster.derived.arch]] : []),
             ['Zone', zoneSentence(cluster)],
             ['Redpanda version', d.redpanda_version],
             ['Redpanda per broker', `${d.cores || cluster.derived.cores} cores, ${d.memory_gi || cluster.derived.memory_gi} Gi`],

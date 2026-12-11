@@ -1,0 +1,13 @@
+# Kept out of the image build: local caches, and anything that could hold an account's details.
+.git
+.venv
+**/node_modules
+**/__pycache__
+**/.terraform
+**/*.tfstate*
+**/*.tfvars
+**/*.tfvars.json
+frontend/build
+backend/static
+backend/tests
+work

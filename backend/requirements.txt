@@ -9,3 +9,5 @@ pydantic-settings==2.6.1
 # Both come with the kubernetes client; pinned because cloud.py uses them directly.
 google-auth==2.63.1
 requests==2.34.2
+# AWS: the instance type catalogue, and deleting one machine of an Auto Scaling group.
+boto3==1.44.23

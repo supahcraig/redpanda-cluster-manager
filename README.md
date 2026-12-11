@@ -16,6 +16,7 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 - [Bring it up](#bring-it-up)
 - [Use it](#use-it)
 - [Tear it down](#tear-it-down)
+- [On AWS](#on-aws)
 - [Limits of this version](#limits-of-this-version)
 - [Not yet verified on a real cluster](#not-yet-verified-on-a-real-cluster)
 - [End-to-end checklist](#end-to-end-checklist)
@@ -71,27 +72,19 @@ This runs the real UI and backend against stand-ins for Terraform and Kubernetes
 
 ## Bring it up
 
-You need: `gcloud` logged in to the project, Terraform 1.7 or later, Helm, Docker, and a registry the project's nodes can pull from (Artifact Registry in the same project works).
+You need: `gcloud` logged in to the project, Terraform 1.7 or later, and Helm. Docker is not needed.
 
-### 1. Say where the image is stored
+### 1. The image
 
-The control plane runs as a container in the host cluster, so its image has to be stored somewhere the cluster can pull it from. With Artifact Registry in the same project (the install lets the cluster's nodes read from it), one-time setup:
+There is nothing to do. The control plane runs as a container in the host cluster, and its image is the one GitHub builds and publishes for this repository: `ghcr.io/supahcraig/redpanda-cluster-manager`, at the version in the `VERSION` file at the top of the repo. It is public, so the cluster's nodes pull it with no login, on either cloud. `make deploy` checks that the version is published before it changes anything.
+
+Create the platform's settings file; it can stay as it is:
 
 ```sh
-gcloud artifacts repositories create cluster-manager --repository-format=docker --location=us-central1
-gcloud auth configure-docker us-central1-docker.pkg.dev
 cp terraform/platform/terraform.tfvars.example terraform/platform/terraform.tfvars
 ```
 
-In `terraform/platform/terraform.tfvars`, set `image_repository` to that place, without a tag:
-
-```hcl
-image_repository = "us-central1-docker.pkg.dev/<project>/cluster-manager/cluster-manager"
-```
-
-The parts are `<location>-docker.pkg.dev/<project>/<repository>/<name>`. The file is ignored by git.
-
-The tag is not set here. It is the version in the `VERSION` file at the top of the repo, and the build, the push and the apply all read it from there.
+To run an image you built yourself instead, see [Deploy a change](#deploy-a-change).
 
 Steps 2 and 3 are two separate Terraform runs: the first builds the host cluster in Google Cloud, the second installs software into it. Once both `terraform.tfvars` files are written, `make install` runs steps 2 and 3 in order, asking before each apply.
 
@@ -129,19 +122,19 @@ This creates a subnet, router and NAT, the host cluster (`cm-host`) with a two-n
 make deploy
 ```
 
-This builds the image at the version in `VERSION`, pushes it, and applies the platform step with that same version. The apply shows its plan and asks before changing anything. It installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the striped XFS storage class, the Redpanda Operator (cluster scope) and the control plane.
+This checks that the image for the version in `VERSION` is published, and applies the platform step with it. The apply shows its plan and asks before changing anything. It installs kube-prometheus-stack, cert-manager, `csi-driver-lvm` with the striped XFS storage class, the Redpanda Operator (cluster scope) and the control plane.
 
 ### Deploy a change
 
-Change the version in `VERSION` to one not used before, then:
+A release is a new number in `VERSION`, merged to `main`. GitHub then builds that version and publishes it (Actions: "Build and publish the control plane image", a few minutes). After that:
 
 ```sh
 make deploy
 ```
 
-The version has to change: the cluster does not pull a tag it already has, so pushing new code under an old version changes nothing. `latest` is refused. Clusters and their Terraform state are not affected by a deploy; an operation that is running when the control plane restarts is marked failed and can be retried.
+It checks the version is published and applies the platform step with it. A version that is already published is never replaced, so merging without changing `VERSION` publishes nothing new to install.
 
-`make image` and `make push` do the build and the push alone. Without `make`, `terraform -chdir=terraform/platform apply` uses the same repository and version.
+**To try a change before merging it**, build it yourself. Set `image_repository` in the platform's `terraform.tfvars` to a registry the cluster's nodes can pull from (Artifact Registry in the same project, or ECR in the same account), and `make deploy` builds the image with Docker, pushes it there and applies. `make image` and `make push` do the build and the push alone. Remove the setting to go back to the published image.
 
 ### 4. Open the UI
 
@@ -260,7 +253,70 @@ The same thing by hand, in order:
 
 6. If the VPC was OMB's, OMB can now be torn down.
 
-The image and its Artifact Registry repository stay; delete them there if you no longer want them.
+If you built an image of your own into a registry, it and its repository stay; delete them there if you no longer want them.
+
+## On AWS
+
+The same tool, installed into an AWS account instead of a GCP project. Everything above applies except where this section says otherwise. Every command takes `CLOUD=aws`; without it, `make` works on the GCP install.
+
+**None of this has run on a real AWS account yet.** It validates, plans against a real account, and runs end to end against stand-ins (`make local CLOUD=aws`). [docs/aws-design.md](docs/aws-design.md) lists what can only be settled by a first install.
+
+### What is different
+
+| | GCP | AWS |
+|---|---|---|
+| Host cluster | GKE `cm-host` | EKS `cm-host`, Kubernetes 1.35 |
+| A cluster's machines | A node pool and a reservation | An Auto Scaling group that can only launch into its own capacity reservation |
+| Machine types | `n2d-standard-N`, with a disk count you choose | Any size of the families on the **Machine families** page; the type decides the disks |
+| Who can connect | A firewall rule | A security group rule |
+| UI, Grafana, Console addresses | Reserved IPs; Console is a port on the UI's address | Each has its own load balancer and DNS name |
+| State | A GCS bucket | An S3 bucket |
+
+### Machine families
+
+The cluster form offers the EC2 families on the **Machine families** page, which starts with `m7gd` and `i4i`. Add a family by its name (the part of an instance type before the dot). Sizes, memory, disks and architecture are read from EC2, so nothing else is typed in. Only sizes with local NVMe disks are offered, and bare-metal sizes are left out. Removing a family does not affect clusters already defined with it.
+
+Redpanda is given the machine's vCPUs less 2, and 75% of its memory; both can be overridden per cluster. `m7gd` is arm64 and `i4i` is x86_64; the right node image is chosen for you.
+
+### Install
+
+You need: the `aws` CLI logged in to the account, Terraform 1.7 or later, and Helm. Then one command, with nothing to fill in first:
+
+```sh
+make install CLOUD=aws                              # in a VPC of its own
+make install CLOUD=aws VPC=vpc-0123456789abcdef0    # inside an existing VPC, for example an OMB rig's
+```
+
+Before anything is built it works out the install's settings, prints them, and writes them to `terraform/aws/install/terraform.tfvars` and `terraform/aws/platform/terraform.tfvars` (which git ignores):
+
+| Setting | How it is chosen |
+|---|---|
+| Region | The region the VPC is in. With no VPC, the AWS CLI's default, or `REGION=<region>` on the command line |
+| Zones | Up to three zones of the region; the zones an existing VPC already uses come first |
+| Address block | In an existing VPC, the first free /18 (or /19) that overlaps none of its subnets. In its own VPC, `10.3.0.0/16` |
+| Client ranges | An existing VPC's own range, so machines in it (an OMB rig's) can reach each new cluster |
+| Image | The one GitHub publishes for this repository; nothing is built or pushed |
+| Who can open the UI | Only the public address the install is run from. The UI has no login |
+
+Then two applies, each showing its plan and asking first: the network, the EKS cluster, the state bucket and the roles; then the platform and the control plane. It ends by printing `ui_url` and `grafana_url`. A load balancer's name can take a minute to appear; if the output says so, run `make deploy CLOUD=aws` again.
+
+In an existing VPC the install adds its own subnets (a private and a small public one per zone), route tables and one NAT gateway, and uses the VPC's internet gateway. It changes nothing that is already there.
+
+**To change a setting**, edit the file it was written to and run `make install CLOUD=aws` again: settings that exist are never overwritten. Delete a file to have it worked out afresh. `terraform.tfvars.example` beside each one lists every setting. `make setup CLOUD=aws` does only this first step, if you want to read the settings before anything is built.
+
+For kubectl: `$(terraform -chdir=terraform/aws/install output -raw kubeconfig_command)`.
+
+A later release is `make deploy CLOUD=aws`, as on GCP.
+
+### Remove it
+
+Delete every cluster in the UI and wait for each to finish. Then, before tearing down an OMB rig whose VPC this is in:
+
+```sh
+make uninstall CLOUD=aws
+```
+
+It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added.
 
 ## Limits of this version
 

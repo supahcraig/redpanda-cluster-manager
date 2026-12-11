@@ -1,0 +1,23 @@
+# Copy to terraform.tfvars (which git ignores) and fill in. Every other setting has a default; see variables.tf.
+
+region = "us-east-2"
+
+# Zones a Redpanda cluster may be placed in. "Any zone" tries them in this order. At least two: EKS needs that.
+zones = ["us-east-2a", "us-east-2b", "us-east-2c"]
+
+# --- Network: choose one ---
+
+# A VPC of its own, whose whole range is `cidr` below.
+create_vpc = true
+
+# Or an existing VPC, for example the OMB rig's. Remove create_vpc above and set these.
+# vpc_id               = "vpc-0123456789abcdef0"
+# cidr                 = "10.0.64.0/18"  # a free block inside that VPC; its existing subnets are checked for you
+# default_client_cidrs = ["10.0.0.0/16"] # who will connect: pre-fills each new cluster's client ranges
+# reserved_cidrs       = []              # anything else the block must avoid, such as a peered network
+
+# --- Address range (optional) ---
+
+# The install builds everything inside this one block: a private subnet per zone (nodes and pods) and a small
+# public one per zone (load balancers and the NAT gateway). From /16 to /19. This is the default.
+# cidr = "10.3.0.0/16"

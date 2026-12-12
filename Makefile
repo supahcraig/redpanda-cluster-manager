@@ -18,6 +18,7 @@ install-test:
 	scripts/tests/test_uninstall.sh
 	scripts/tests/test_uninstall_aws.sh
 	scripts/tests/test_aws_setup.sh
+	scripts/tests/test_lvm_pattern_aws.sh
 
 test: backend-test render-check terraform-test frontend-test install-test
 	@echo "all offline checks passed"

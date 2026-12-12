@@ -118,8 +118,12 @@ Storage driver
 - csi-driver-lvm chart 0.6.0: both of its images and all five sidecars are published for arm64.
 - Its device pattern is a comma-separated list of Go `filepath.Glob` patterns; every match is
   passed to one `vgcreate`. Symlinks are passed as they are, with no de-duplication.
-- **To test:** which links EC2 creates under `/dev/disk/by-id` for an instance-store disk, and so
-  the exact pattern that matches each disk once.
+- **Settled on a real node (m7gd.2xlarge, 2026-12-12):** EC2 creates three links per
+  instance-store disk under `/dev/disk/by-id`: `nvme-Amazon_EC2_NVMe_Instance_Storage_AWS<serial>`,
+  the same with `-ns-1`, and the same with `_1`. A pattern ending in `*` matched all three and
+  `vgcreate` failed ("excluded by a filter"). The default now ends in two hex digits
+  (`..._Storage_AWS*[0-9A-F][0-9A-F]`), which keeps only the bare serial.
+  **Still to test:** the same on `i4i`, and on a type with more than one disk.
 - EC2 states disk sizes in GB. The design takes them as 10^9 bytes and converts to Gi (2^30) for
   the volume claim, so a claim is never larger than the disk: `i4i.4xlarge`, 3,750 GB, gets a
   3,422 Gi volume. **To test:** the size a real disk reports. If EC2's figure is really GiB, the
@@ -323,8 +327,9 @@ ones that touch AWS.
 
 ## To test on a real account (cannot be settled from documents)
 
-1. The `/dev/disk/by-id` pattern that matches each instance-store disk exactly once, on `i4i` and
-   on `m7gd`. Until this is known, bring-up on AWS cannot create a volume.
+1. The `/dev/disk/by-id` pattern that matches each instance-store disk exactly once. Settled for
+   `m7gd.2xlarge` (see "Storage driver"); `i4i` and multi-disk types are still to check. The same
+   nodes report the disk as 474,000,000,000 bytes, so EC2's GB are decimal, as the design assumed.
 2. A reservation refused for capacity fails in seconds with `InsufficientInstanceCapacity`, and
    leaves nothing behind.
 3. A node joins with the label and the taint from `NodeConfig`.

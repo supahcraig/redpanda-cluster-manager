@@ -48,9 +48,9 @@ variable "kube_prometheus_stack_chart_version" {
 }
 
 variable "lvm_device_pattern" {
-  description = "Glob (Go filepath.Glob, comma-separated) for the instance-store NVMe disks csi-driver-lvm puts in each node's volume group. It must match each disk exactly once and never the boot disk, which is also NVMe. The EKS image's own script finds them by this name; the exact set of links is confirmed on a first node."
+  description = "Glob (Go filepath.Glob, comma-separated) for the instance-store NVMe disks csi-driver-lvm puts in each node's volume group. It must match each disk exactly once and never the boot disk, which is also NVMe. EC2 gives one disk three names here (the serial, the serial with -ns-1, and the serial with _1); the driver passes every match to one vgcreate, which fails on a repeated disk. Ending the pattern in two hex digits keeps only the bare serial."
   type        = string
-  default     = "/dev/disk/by-id/nvme-Amazon_EC2_NVMe_Instance_Storage_*"
+  default     = "/dev/disk/by-id/nvme-Amazon_EC2_NVMe_Instance_Storage_AWS*[0-9A-F][0-9A-F]"
 }
 
 variable "ui_allowed_cidrs" {

@@ -8,7 +8,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 out() { terraform -chdir=terraform/aws/install output -raw "$1" 2>/dev/null; }
-cluster="$(out cluster_name)" || { echo "nothing to remove: terraform/aws/install has no host cluster in its state" >&2; exit 1; }
+if ! cluster="$(out cluster_name)"; then
+  # No host cluster. Either nothing was installed, or an install stopped before it got that far: with no
+  # cluster there is no platform, no Redpanda cluster and nothing in the bucket, so what was made is simply removed.
+  made="$(terraform -chdir=terraform/aws/install state list 2>/dev/null | grep -v '^data\.' || true)"
+  [ -n "$made" ] || { echo "nothing to remove: terraform/aws/install has nothing in its state" >&2; exit 1; }
+  echo "The install was only partly created (it has no host cluster). Removing what was made..."
+  terraform -chdir=terraform/aws/install destroy
+  exit
+fi
 region="$(out region)"
 bucket="$(out state_bucket)"
 

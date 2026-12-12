@@ -12,7 +12,8 @@ cat > "$WORK/bin/terraform" <<'STUB'
 #!/usr/bin/env bash
 echo "terraform $*" >> "$CALLS"
 case "$*" in
-  *"output -raw cluster_name"*) [ -n "${NO_INSTALL:-}" ] && exit 1; printf cm-host;;
+  *"output -raw cluster_name"*) [ -n "${NO_INSTALL:-}${PARTIAL:-}" ] && exit 1; printf cm-host;;
+  *"aws/install state list"*)   [ -n "${PARTIAL:-}" ] && printf '%s\n' aws_iam_role.cluster aws_subnet.private aws_s3_bucket.state; exit 0;;
   *"output -raw region"*)       printf us-east-2;;
   *"output -raw state_bucket"*) printf cm-host-state-1-us-east-2;;
   *"aws/platform destroy"*)     exit "${PLATFORM_RC:-0}";;
@@ -78,6 +79,14 @@ run PLATFORM_RC=1
 [ "$rc" != 0 ] && ok "platform destroy fails: stops" || bad "platform destroy fails: carried on"
 uncalled "platform destroy fails: leaves the bucket alone" "delete-objects"
 uncalled "platform destroy fails: leaves the host cluster" "aws/install destroy"
+
+# An install that stopped part-way has no host cluster yet, but it has made things that must still be removable.
+run PARTIAL=1
+[ "$rc" = 0 ] && ok "a part-made install: succeeds" || bad "a part-made install: exit $rc: $out"
+says "a part-made install: says that is what it found" "only partly"
+called "a part-made install: removes what was made" "terraform -chdir=terraform/aws/install destroy"
+uncalled "a part-made install: there is no platform to remove" "aws/platform destroy"
+uncalled "a part-made install: no cluster to look in" "describe-auto-scaling-groups"
 
 run NO_INSTALL=1
 [ "$rc" != 0 ] && ok "nothing installed: stops" || bad "nothing installed: did not stop"

@@ -175,8 +175,12 @@ grep -q 'packages: write' $W 2>/dev/null && grep -q 'contents: read' $W && ok "w
 mkdir -p "$WORK/curlbin"
 cat > "$WORK/curlbin/curl" <<'STUB'
 #!/usr/bin/env bash
+# The script asks for the status code on stdout (-w) and the body in a file (-o).
+body=""; prev=""; for a in "$@"; do [ "$prev" = -o ] && body="$a"; prev="$a"; done
 case "$*" in
-  *"/token?"*) [ -n "${NO_NETWORK:-}" ] && exit 6; printf '{"token":"t"}';;
+  *"/token?"*) [ -n "${NO_NETWORK:-}" ] && exit 6
+               [ "${TOKEN_CODE:-200}" = 200 ] && printf '{"token":"t"}' > "$body" || printf '{"errors":[]}' > "$body"
+               printf '%s' "${TOKEN_CODE:-200}";;
   *"/manifests/"*) printf '%s' "${MANIFEST_CODE:-200}";;
 esac
 STUB
@@ -187,6 +191,11 @@ pub MANIFEST_CODE=404; [ "$rc" != 0 ] && ok "published check: an unpublished ver
 has "published check: says which version and what to do" "0.1.8" ; has "published check: says how it gets published" "main"
 pub MANIFEST_CODE=401; [ "$rc" != 0 ] && ok "published check: a private image stops the install" || bad "published check: a private image passed"
 has "published check: says the image is not public" "public"
+# What ghcr.io really answers (seen 2026-12-11): 401 at the token step for a private image, 403 for one that does not exist.
+pub TOKEN_CODE=401; [ "$rc" != 0 ] && ok "published check: a private image is refused at the token step" || bad "published check: a private image passed"
+has "published check: a private image is called that, not a network problem" "not public"
+pub TOKEN_CODE=403; [ "$rc" != 0 ] && ok "published check: an image that was never published stops the install" || bad "published check: a missing image passed"
+has "published check: a missing image is called that" "has not been published"
 pub NO_NETWORK=1; [ "$rc" != 0 ] && ok "published check: no answer from the registry stops the install" || bad "published check: no network passed"
 out="$(scripts/check-published.sh example.test/cm 0.1.8 2>&1)"; rc=$?
 [ "$rc" = 0 ] && ok "published check: a registry of your own is not checked" || bad "published check: refused another registry: $out"

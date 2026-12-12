@@ -11,3 +11,9 @@ work/
 *.db
 *.tfvars
 *.tfvars.json
+
+# Editor leftovers: a swap file holds a copy of the file being edited, and the machine and user names.
+*.swp
+*.swo
+*~
+.DS_Store

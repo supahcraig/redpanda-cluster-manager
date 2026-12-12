@@ -62,6 +62,13 @@ out="$(make -n deploy IMAGE_REPOSITORY=us-central1-docker.pkg.dev/p/cluster-mana
 case "$out" in *"terraform -chdir=terraform/platform apply"*) ok "make deploy still applies the GCP platform step by default";; *) bad "make deploy no longer uses terraform/platform";; esac
 case "$out" in *"ecr"*) bad "make deploy logs in to ECR for a non-ECR repository";; *) ok "make deploy leaves a non-ECR repository alone";; esac
 
+# --- nothing personal is tracked: editor swap files carry a copy of the file being edited, and the machine's and user's names ---
+left="$(git ls-files | grep -E '\.sw[a-p]$|~$|\.DS_Store$|\.tfvars$|\.tfstate' || true)"
+[ -z "$left" ] && ok "no editor leftovers, settings or state files are tracked" || bad "tracked files that should not be: $left"
+for pattern in '*.swp' '*.tfvars' '*.tfstate*'; do
+  grep -qxF "$pattern" .gitignore && ok "git ignores $pattern" || bad ".gitignore does not list $pattern"
+done
+
 # --- the image holds everything the backend imports, and both clouds' cluster modules and providers ---
 for dir in backend/*/; do
   name="$(basename "$dir")"

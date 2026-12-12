@@ -8,8 +8,10 @@ case "$repository" in ghcr.io/*) ;; *) exit 0;; esac
 name="${repository#ghcr.io/}"
 
 stop() { echo "$*" >&2; exit 1; }
+# A package keeps its own visibility: making the repository public does not make its image public.
 private() { stop "$repository exists but is not public, so the cluster's nodes could not pull it." \
-  "Make the repository or the package public (GitHub: the package's settings, Change visibility). Nothing was changed."; }
+  "Make the package public, once: https://github.com/users/${name%%/*}/packages/container/${name#*/}/settings" \
+  "(Danger Zone, Change visibility, Public). A public repository does not do this by itself. Nothing was changed."; }
 unpublished() { stop "$1 It is built when a commit with VERSION=$version is merged to main" \
   "(GitHub: Actions, \"Build and publish the control plane image\"). Wait for that run, or check the VERSION file. Nothing was changed."; }
 

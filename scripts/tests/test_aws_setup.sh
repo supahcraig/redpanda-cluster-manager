@@ -37,7 +37,15 @@ run() {
   done
   out="$(env "$@" CALLS="$WORK/calls" PATH="$WORK/bin:$PATH" CM_AWS_TF_DIR="$WORK/tf" "$ROOT/scripts/aws-setup.sh" 2>&1)"; rc=$?
   calls="$(cat "$WORK/calls")"
-  install="$(cat "$WORK/tf/install/terraform.tfvars" 2>/dev/null)"; platform="$(cat "$WORK/tf/platform/terraform.tfvars" 2>/dev/null)"
+  # The files are written with their = signs lined up, as terraform fmt lays them out; the checks below
+  # read them with single spaces.
+  install="$(sed -E 's/ +=/ =/' "$WORK/tf/install/terraform.tfvars" 2>/dev/null)"; platform="$(sed -E 's/ +=/ =/' "$WORK/tf/platform/terraform.tfvars" 2>/dev/null)"
+}
+# The repo's own checks run terraform fmt over these directories, so a file written here must already pass it.
+formatted() {
+  local bad_files
+  if bad_files="$(terraform fmt -check "$WORK/tf/install" "$WORK/tf/platform" 2>&1)"; then ok "$1: the files written pass terraform fmt"
+  else bad "$1: terraform fmt would change $(echo $bad_files)"; fi
 }
 has() { case "$3" in *"$2"*) ok "$1";; *) bad "$1 (wanted \"$2\"): $3 / $out";; esac; }
 hasnt() { case "$3" in *"$2"*) bad "$1 (found \"$2\")";; *) ok "$1";; esac; }
@@ -45,6 +53,7 @@ hasnt() { case "$3" in *"$2"*) bad "$1 (found \"$2\")";; *) ok "$1";; esac; }
 # --- inside an existing VPC, such as an OMB rig's ---
 run VPC=vpc-0abc
 [ "$rc" = 0 ] && ok "existing VPC: succeeds" || bad "existing VPC: exit $rc: $out"
+formatted "existing VPC"
 has "existing VPC: finds the region the VPC is in, not the CLI's default" 'region = "us-east-1"' "$install"
 has "existing VPC: names the VPC" 'vpc_id = "vpc-0abc"' "$install"
 hasnt "existing VPC: does not create one" "create_vpc" "$install"
@@ -69,6 +78,7 @@ has "a VPC that is in no region: names it" "vpc-nowhere" "$out"
 # --- a VPC of its own ---
 run
 [ "$rc" = 0 ] && ok "own VPC: succeeds" || bad "own VPC: exit $rc: $out"
+formatted "own VPC"
 has "own VPC: the CLI's default region" 'region = "us-east-2"' "$install"
 has "own VPC: creates one" "create_vpc = true" "$install"
 hasnt "own VPC: no vpc_id" "vpc_id" "$install"

@@ -73,7 +73,10 @@ else:
                  "Use a larger VPC, or leave VPC= out to give the install a VPC of its own.")
     lines += [f'vpc_id = "{vpc}"', f'cidr = "{block}"',
               "default_client_cidrs = [" + ", ".join(f'"{r}"' for r in ranges) + "]"]
-print("\n".join(lines))
+# Lined up as terraform fmt lays out a block of settings, so the file passes the format check this repo runs.
+pairs = [line.split(" = ", 1) for line in lines]
+width = max(len(key) for key, _ in pairs)
+print("\n".join(f"{key.ljust(width)} = {value}" for key, value in pairs))
 PY
 )" || exit 1
   mkdir -p "$(dirname "$INSTALL")"

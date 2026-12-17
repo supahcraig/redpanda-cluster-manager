@@ -25,21 +25,35 @@ provider "aws" {
   region = local.install.region
 }
 
-# A short-lived token for the host cluster, as `aws eks get-token` gives. It is not written to the state.
-data "aws_eks_cluster_auth" "host" {
-  name = local.install.cluster_name
+# A token for the host cluster lasts 15 minutes. Each provider asks the aws CLI for a fresh one whenever it
+# needs one, so an apply that waits at its prompt or runs long does not fail part-way. Nothing is written to the state.
+locals {
+  cluster_token = {
+    api_version = "client.authentication.k8s.io/v1beta1"
+    command     = "aws"
+    args        = ["eks", "get-token", "--cluster-name", local.install.cluster_name, "--region", local.install.region, "--output", "json"]
+  }
 }
 
 provider "kubernetes" {
   host                   = local.install.cluster_endpoint
   cluster_ca_certificate = base64decode(local.install.cluster_ca)
-  token                  = data.aws_eks_cluster_auth.host.token
+
+  exec {
+    api_version = local.cluster_token.api_version
+    command     = local.cluster_token.command
+    args        = local.cluster_token.args
+  }
 }
 
 provider "helm" {
   kubernetes = {
     host                   = local.install.cluster_endpoint
     cluster_ca_certificate = base64decode(local.install.cluster_ca)
-    token                  = data.aws_eks_cluster_auth.host.token
+    exec = {
+      api_version = local.cluster_token.api_version
+      command     = local.cluster_token.command
+      args        = local.cluster_token.args
+    }
   }
 }

@@ -241,6 +241,11 @@ has "chart: the load balancer uses the reserved address" "loadBalancerIP: 198.51
 out="$("${T[@]}" --set 'service.allowedCIDRs[0]=0.0.0.0/0' 2>&1)"
 has "chart: refuses to open the UI to every address" "0.0.0.0/0"
 grep -q 'ui_allowed_cidrs' terraform/platform/variables.tf && grep -q 'ui_allow_my_ip' terraform/platform/variables.tf && ok "platform: the UI's allowed ranges are settable" || bad "platform: no ui_allowed_cidrs / ui_allow_my_ip"
+# On AWS a token read while planning lasts 15 minutes: an apply that waits at its prompt, or runs long, then
+# fails with "the server has asked for the client to provide credentials". The providers ask for a fresh one each time.
+P="$(cat terraform/aws/platform/versions.tf)"
+echo "$P" | grep -q '"get-token"' && [ "$(echo "$P" | grep -c 'args *= *local.cluster_token.args')" = 2 ] && ! echo "$P" | grep -q -E 'aws_eks_cluster_auth|^ *token *= ' \
+  && ok "aws/platform: both cluster providers fetch a fresh token when they need one" || bad "aws/platform: a provider uses a token read at plan time"
 grep -q 'output "ui_url"' terraform/platform/*.tf && grep -q 'output "grafana_url"' terraform/platform/*.tf && ok "platform: prints the UI and Grafana URLs" || bad "platform: no ui_url / grafana_url outputs"
 # Grafana has no login, as the UI has none: the allowed ranges are the access control, and no password is stored anywhere.
 G="$(sed -n '/^resource "helm_release" "kube_prometheus_stack"/,/^}/p' terraform/platform/platform.tf)"

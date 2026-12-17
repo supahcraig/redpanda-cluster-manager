@@ -81,7 +81,27 @@ resource "aws_eks_node_group" "system" {
     max_size     = var.system_node_count
   }
 
-  depends_on = [aws_iam_role_policy_attachment.system_nodes, aws_nat_gateway.this]
+  depends_on = [aws_iam_role_policy_attachment.system_nodes, aws_nat_gateway.this, terraform_data.eni_cleanup]
+}
+
+# On destroy only. The network plugin can leave a pod-networking interface behind when a node is terminated,
+# and a subnet holding one cannot be deleted. Destroy runs in reverse: the nodes go first (they depend on
+# this), then this removes what they left, then the subnets (which this depends on) are removed.
+# It also runs before the cluster is removed (it takes the name from the cluster): EKS deletes the cluster's
+# own security group with the cluster, and cannot while a leftover interface still uses it.
+# Run with -chdir=terraform/aws/install or from that directory, as the Makefile does.
+resource "terraform_data" "eni_cleanup" {
+  input = {
+    region  = var.region
+    cluster = aws_eks_cluster.host.name
+    subnets = [for s in aws_subnet.private : s.id]
+  }
+
+  provisioner "local-exec" {
+    when       = destroy
+    command    = "../../../scripts/aws-clean-enis.sh ${self.input.region} ${self.input.cluster}"
+    on_failure = continue
+  }
 }
 
 # --- add-ons, at pinned versions ---

@@ -11,9 +11,11 @@ mkdir "$WORK/bin"
 cat > "$WORK/bin/terraform" <<'STUB'
 #!/usr/bin/env bash
 echo "terraform $*" >> "$CALLS"
+# With no outputs at all in the state, the real terraform prints this warning to stdout and exits 0.
+case "${NO_OUTPUTS:-}:$*" in 1:*"output -raw"*) printf '%s\n' '+' '| Warning: No outputs found' '|' '| The state file either has no outputs defined' '+'; exit 0;; esac
 case "$*" in
   *"output -raw cluster_name"*) [ -n "${NO_INSTALL:-}${PARTIAL:-}" ] && exit 1; printf cm-host;;
-  *"aws/install state list"*)   [ -n "${PARTIAL:-}" ] && printf '%s\n' aws_iam_role.cluster aws_subnet.private aws_s3_bucket.state; exit 0;;
+  *"aws/install state list"*)   [ -n "${PARTIAL:-}${NO_OUTPUTS:-}" ] && printf '%s\n' aws_iam_role.cluster aws_subnet.private aws_s3_bucket.state; exit 0;;
   *"output -raw region"*)       printf us-east-2;;
   *"output -raw state_bucket"*) printf cm-host-state-1-us-east-2;;
   *"aws/platform destroy"*)     exit "${PLATFORM_RC:-0}";;
@@ -87,6 +89,14 @@ says "a part-made install: says that is what it found" "only partly"
 called "a part-made install: removes what was made" "terraform -chdir=terraform/aws/install destroy"
 uncalled "a part-made install: there is no platform to remove" "aws/platform destroy"
 uncalled "a part-made install: no cluster to look in" "describe-auto-scaling-groups"
+
+# A teardown that stopped part-way leaves a state with resources but no outputs. Terraform then answers any
+# output request with a warning on stdout and exit 0, which must not be taken for a cluster name.
+run NO_OUTPUTS=1
+[ "$rc" = 0 ] && ok "a half-removed install: succeeds" || bad "a half-removed install: exit $rc: $out"
+called "a half-removed install: removes what is left" "terraform -chdir=terraform/aws/install destroy"
+uncalled "a half-removed install: no cluster to look in" "describe-auto-scaling-groups"
+uncalled "a half-removed install: there is no platform to remove" "aws/platform destroy"
 
 run NO_INSTALL=1
 [ "$rc" != 0 ] && ok "nothing installed: stops" || bad "nothing installed: did not stop"

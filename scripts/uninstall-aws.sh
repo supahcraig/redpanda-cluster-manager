@@ -7,13 +7,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-out() { terraform -chdir=terraform/aws/install output -raw "$1" 2>/dev/null; }
+# An output of the install, or failure if it has none. When the state holds no outputs at all, terraform
+# answers with a warning on stdout and exit 0, so anything that is not a single plain word is not a value.
+out() {
+  local v
+  v="$(terraform -chdir=terraform/aws/install output -raw "$1" 2>/dev/null)" || return 1
+  case "$v" in ''|*[[:space:]]*) return 1;; esac
+  printf '%s' "$v"
+}
 if ! cluster="$(out cluster_name)"; then
-  # No host cluster. Either nothing was installed, or an install stopped before it got that far: with no
-  # cluster there is no platform, no Redpanda cluster and nothing in the bucket, so what was made is simply removed.
+  # No host cluster. Either nothing was installed, or an install stopped before it got that far, or an earlier
+  # teardown stopped after removing it: with no cluster there is no platform, no Redpanda cluster and nothing
+  # in the bucket, so what is left is simply removed.
   made="$(terraform -chdir=terraform/aws/install state list 2>/dev/null | grep -v '^data\.' || true)"
   [ -n "$made" ] || { echo "nothing to remove: terraform/aws/install has nothing in its state" >&2; exit 1; }
-  echo "The install was only partly created (it has no host cluster). Removing what was made..."
+  echo "The install is only partly there (it has no host cluster). Removing what is left..."
   terraform -chdir=terraform/aws/install destroy
   exit
 fi

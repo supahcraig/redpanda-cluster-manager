@@ -316,7 +316,7 @@ Delete every cluster in the UI and wait for each to finish. Then, before tearing
 make uninstall CLOUD=aws
 ```
 
-It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added.
+It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted.
 
 ## Limits of this version
 

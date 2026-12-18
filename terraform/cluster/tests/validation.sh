@@ -14,14 +14,14 @@ cp "$HERE"/*.tf "$WORK"/ 2>/dev/null; rm -f "$WORK/backend.tf"
 terraform -chdir="$WORK" init -input=false >/dev/null 2>&1 || bad "terraform init"
 terraform -chdir="$WORK" validate >/dev/null 2>&1 && ok "validate" || bad "terraform validate"
 
-GOOD=(-var project_id=p -var region=us-central1 -var zone=us-central1-c -var vpc_id=projects/p/global/networks/v
+GOOD=(-var project_id=p -var region=us-central1 -var 'zones=["us-central1-c"]' -var vpc_id=projects/p/global/networks/v
       -var host_cluster=host -var host_cluster_location=us-central1-a -var cluster_name=t1 -var node_service_account=nodes@p.iam.gserviceaccount.com
       -var machine_type=n2d-standard-16 -var broker_count=3 -var local_ssd_count=4 -var kafka_nodeport=31100
       -var 'client_cidrs=["10.1.0.0/16"]')
 plan() { GOOGLE_OAUTH_ACCESS_TOKEN=offline terraform -chdir="$WORK" plan -input=false -refresh=false -lock=false -no-color "${GOOD[@]}" "$@" 2>&1; }
 
 out="$(plan)"
-# 4 = the preflight check, the reservation, the node pool and the firewall rule.
+# 4 = the preflight check, the reservation in the one zone, the node pool and the firewall rule.
 case "$out" in *"4 to add, 0 to change, 0 to destroy"*) ok "a valid definition plans a reservation, a node pool and a firewall rule";; *) bad "valid plan: $out";; esac
 for want in 'cm-t1-brokers' '"cm-t1"' 'cm-t1-clients' '"31100"' '"9644"' 'cluster-manager/cluster'; do
   case "$out" in *"$want"*) ok "plan contains $want";; *) bad "plan does not contain $want";; esac
@@ -40,7 +40,25 @@ refuse "a disk count GCP does not offer" "6 local SSD" -var local_ssd_count=6
 refuse "zero brokers" "broker_count" -var broker_count=0
 refuse "a 21-character name" "cluster_name" -var cluster_name=aaaaaaaaaaaaaaaaaaaaa
 refuse "a port outside the tool's range" "kafka_nodeport" -var kafka_nodeport=30000
-refuse "a zone outside the region" "us-east1-b" -var zone=us-east1-b
+refuse "a zone outside the region" "us-east1-b" -var 'zones=["us-east1-b"]'
+refuse "one zone of three outside the region" "zone us-east1-b is not in region" -var 'zones=["us-central1-a","us-east1-b","us-central1-c"]'
+refuse "two zones" "one entry or three" -var 'zones=["us-central1-a","us-central1-b"]'
+refuse "no zone" "one entry or three" -var 'zones=[]'
+refuse "a zone named twice" "more than once" -var 'zones=["us-central1-a","us-central1-a","us-central1-b"]'
+refuse "three zones with a count that does not divide" "cannot be spread evenly" -var broker_count=4 -var 'zones=["us-central1-a","us-central1-b","us-central1-c"]'
+
+# --- three zones, which the module accepts (the backend does not ask for it yet) ---
+THREE=(-var 'zones=["us-central1-a","us-central1-b","us-central1-c"]' -var broker_count=6)
+out="$(plan "${THREE[@]}")"
+# 6 = the preflight check, a reservation in each of the three zones, one node pool and one firewall rule.
+case "$out" in *"6 to add, 0 to change, 0 to destroy"*) ok "three zones plan three reservations, one node pool and one firewall rule";; *) bad "three zones: $out";; esac
+for z in a b c; do
+  case "$out" in *"google_compute_reservation.brokers[\"us-central1-$z\"]"*) ok "three zones: a reservation in us-central1-$z";; *) bad "three zones: no reservation in us-central1-$z";; esac
+done
+[ "$(echo "$out" | grep -c '"cm-t1-brokers"')" -ge 4 ] && ok "three zones: every reservation, and the pool's affinity, use one name" || bad "three zones: reservation names differ: $(echo "$out" | grep 'cm-t1-brokers')"
+[ "$(echo "$out" | grep -cE '^ +[+] count += 2$')" -eq 3 ] && ok "three zones: each reservation holds 6 / 3 = 2 machines" || bad "three zones: reservation counts: $(echo "$out" | grep -E '^ +[+] count +=')"
+case "$out" in *"node_count                  = 2"*) ok "three zones: the pool has 2 nodes per zone";; *) bad "three zones: node_count: $(echo "$out" | grep node_count)";; esac
+case "$out" in *'"us-central1-a"'*'"us-central1-b"'*'"us-central1-c"'*) ok "three zones: the pool's node locations list every zone";; *) bad "three zones: node_locations";; esac
 
 # --- changing the broker count of a cluster that exists ---
 # Adding or removing brokers must resize the reservation and the node pool where they are. A replacement

@@ -12,22 +12,25 @@ class FakeTerraform:
 
     async def apply(self, cluster, variables, emit):
         self.calls.append(("apply", cluster, dict(variables)))
-        zone = variables["zone"]
-        emit(f"google_compute_reservation.brokers: Creating... [{zone}]")
+        zones = list(variables["zones"])
+        for zone in zones:
+            emit(f'google_compute_reservation.brokers["{zone}"]: Creating...')
         await asyncio.sleep(self.delay_s)
-        if zone in self.stockout_zones:
-            raise Stockout(f"The zone '{zone}' does not have enough resources available to fulfill the request. "
-                           "(ZONE_RESOURCE_POOL_EXHAUSTED)")
+        for zone in zones:
+            if zone in self.stockout_zones:
+                raise Stockout(f"The zone '{zone}' does not have enough resources available to fulfill the request. "
+                               "(ZONE_RESOURCE_POOL_EXHAUSTED)")
         if self.fail:
             self.held[cluster] = {"reservation"}
             raise TerraformError(self.fail)
         self.held[cluster] = {"reservation", "node_pool", "firewall"}
-        self.zones[cluster] = zone
+        self.zones[cluster] = zones
         self.counts[cluster] = variables["broker_count"]
         if self.kube is not None:
             self.kube.nodes_made(cluster, variables["broker_count"])
-        emit("Apply complete! Resources: 4 added, 0 changed, 0 destroyed.")
-        return {"zone": zone, "node_pool": f"cm-{cluster}", "reservation": f"cm-{cluster}-brokers"}
+        emit(f"Apply complete! Resources: {3 + len(zones)} added, 0 changed, 0 destroyed.")
+        return {"zones": zones, "node_pool": f"cm-{cluster}", "brokers_per_zone": variables["broker_count"] // len(zones),
+                "reservations": {zone: f"cm-{cluster}-brokers" for zone in zones}}
 
     async def destroy(self, cluster, variables, emit):
         self.calls.append(("destroy", cluster, dict(variables)))
@@ -209,7 +212,7 @@ class FakeKube:
         from kube import ClusterStatus
         if self.auto and ns not in self.statuses:
             if ns in self.resources:
-                self.ready(ns, cluster, brokers_total, zone=self.terraform.zones.get(cluster, "us-central1-c"))
+                self.ready(ns, cluster, brokers_total, zone=self.terraform.zones.get(cluster, ["us-central1-c"])[0])
             else:
                 return ClusterStatus(brokers_total if self.held(cluster) else 0, 0, brokers_total, 0, [])
         return self.statuses.get(ns) or ClusterStatus(0, 0, brokers_total, 0, [])
@@ -234,9 +237,11 @@ class FakeCloud:
 
     def __init__(self, kube=None):
         self.kube, self.deleted, self.fail = kube, [], None
+        self.zones = []     # the zone each deletion was asked for in
 
     async def delete_node(self, settings, zone, node, emit, provider_id=None):
         self.deleted.append(node)
+        self.zones.append(zone)
         if self.fail:
             raise RuntimeError(self.fail)
         emit(f"{node}: deleted from its instance group")

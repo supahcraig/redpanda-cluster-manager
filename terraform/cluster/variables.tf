@@ -6,9 +6,18 @@ variable "region" {
   type = string
 }
 
-variable "zone" {
-  description = "The zone that holds this cluster's brokers."
-  type        = string
+variable "zones" {
+  description = "The zones that hold this cluster's brokers: one, or three with the brokers spread evenly. Never two."
+  type        = list(string)
+
+  validation {
+    condition     = contains([1, 3], length(var.zones))
+    error_message = "zones must have one entry or three, got ${length(var.zones)}: a cluster is in one zone or spread evenly over three."
+  }
+  validation {
+    condition     = length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones lists a zone more than once: ${join(", ", var.zones)}."
+  }
 }
 
 variable "vpc_id" {

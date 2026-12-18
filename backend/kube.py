@@ -4,11 +4,10 @@ import functools
 import re
 from dataclasses import asdict, dataclass, field
 
-from render import POOL_LABEL
+from render import POOL_LABEL, ZONE_LABEL
 
 ADMIN_PORT = 9644
 BROKER_SELECTOR = "app.kubernetes.io/component=redpanda-statefulset"
-ZONE_LABEL = "topology.kubernetes.io/zone"
 CRD = dict(group="cluster.redpanda.com", version="v1alpha2", plural="redpandas")
 CONSOLE_CRD = dict(group="cluster.redpanda.com", version="v1alpha2", plural="consoles")
 RESOURCE_NAME = "redpanda"

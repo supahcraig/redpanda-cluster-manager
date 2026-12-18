@@ -47,7 +47,8 @@ class Cloud:
         """The machine choices, for GET /api/meta."""
         raise NotImplementedError
 
-    def tf_variables(self, settings, definition, zone, nodeport):
+    def tf_variables(self, settings, definition, zones, nodeport):
+        """The cluster module's variables. `zones` is the list of zones the brokers are spread over, evenly."""
         raise NotImplementedError
 
     def backend_config(self, bucket, cluster, region=""):
@@ -63,5 +64,5 @@ class Cloud:
         return list(settings.zone_list)
 
     async def delete_node(self, settings, zone, node, emit, provider_id=None):
-        """Delete one specific machine and shrink its group by one."""
+        """Delete one specific machine and shrink its group by one. `zone` is the zone of that machine."""
         raise NotImplementedError

@@ -5,6 +5,7 @@ import os
 import yaml
 
 POOL_LABEL = "cluster-manager/cluster"   # node label and taint key of a cluster's node pool
+ZONE_LABEL = "topology.kubernetes.io/zone"   # the zone a node is in, as the cloud labels it; each broker's rack
 STORAGE_CLASS = "csi-driver-lvm-striped-xfs"
 _TEMPLATE = os.path.join(os.path.dirname(__file__), "templates", "redpanda.yaml")
 _MISSING = object()
@@ -53,6 +54,9 @@ def managed_fields(defn, derived, nodeport):
         ("storage", "persistentVolume", "size"): f"{derived.pvc_gi}Gi",
         ("storage", "persistentVolume", "storageClass"): STORAGE_CLASS,
         ("tls", "enabled"): False,
+        # A broker's rack is its node's zone, set without anyone asking; an override cannot turn it off.
+        ("rackAwareness", "enabled"): True,
+        ("rackAwareness", "nodeAnnotation"): ZONE_LABEL,
         ("auth", "sasl", "enabled"): False,
         ("external", "enabled"): True,
         ("external", "type"): "NodePort",

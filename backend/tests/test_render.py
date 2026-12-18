@@ -79,6 +79,19 @@ def test_managed_fields_win_over_overrides():
                        "storage.persistentVolume.storageClass", "tls.enabled"]
 
 
+def test_rack_awareness_is_on_and_the_rack_is_the_nodes_zone():
+    cr, ignored = redpanda_resource(defn(), D, 31100)
+    assert spec(cr)["rackAwareness"] == {"enabled": True, "nodeAnnotation": "topology.kubernetes.io/zone"}
+    assert ignored == []
+
+
+def test_an_override_cannot_turn_rack_awareness_off_or_move_the_rack():
+    over = {"rackAwareness": {"enabled": False, "nodeAnnotation": "example.com/rack"}}
+    cr, ignored = redpanda_resource(defn(overrides=over), D, 31100)
+    assert spec(cr)["rackAwareness"] == {"enabled": True, "nodeAnnotation": "topology.kubernetes.io/zone"}
+    assert ignored == ["rackAwareness.enabled", "rackAwareness.nodeAnnotation"]
+
+
 def test_an_override_equal_to_the_managed_value_is_not_reported():
     _, ignored = redpanda_resource(defn(overrides={"tls": {"enabled": False}}), D, 31100)
     assert ignored == []

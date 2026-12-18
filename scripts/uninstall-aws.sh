@@ -29,7 +29,8 @@ region="$(out region)"
 bucket="$(out state_bucket)"
 
 echo "Checking that no Redpanda cluster is left in $cluster..."
-# Every cluster's machines are an Auto Scaling group cm-<name> and a capacity reservation tagged cm-<name>-brokers.
+# Every cluster has, in each of its zones, an Auto Scaling group cm-<name>-<zone> and a capacity reservation tagged
+# cm-<name>-<zone>-brokers; both patterns below match them.
 # The host's own system nodes are in a group EKS names eks-system-..., which this does not match.
 left="$(aws autoscaling describe-auto-scaling-groups --region "$region" --output text \
   --query "AutoScalingGroups[?starts_with(AutoScalingGroupName, 'cm-')].AutoScalingGroupName")" || {

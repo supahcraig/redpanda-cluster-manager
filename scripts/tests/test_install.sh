@@ -88,8 +88,8 @@ mkdir -p "$WORK/terraform/aws/cluster" && cp terraform/aws/cluster/*.tf "$WORK/t
 terraform -chdir="$WORK/terraform/aws/cluster" init -backend=false -input=false >/dev/null 2>&1 || bad "aws/cluster: terraform init"
 terraform -chdir="$WORK/terraform/aws/cluster" validate >/dev/null 2>&1 && ok "aws/cluster: validate" || bad "aws/cluster: terraform validate: $(terraform -chdir="$WORK/terraform/aws/cluster" validate -no-color 2>&1 | head -8)"
 M=terraform/aws/cluster/main.tf
-grep -q 'instance_match_criteria *= *"targeted"' $M && grep -q 'capacity_reservation_id *= *aws_ec2_capacity_reservation.brokers.id' $M \
-  && ok "aws/cluster: machines launch only into the cluster's own reservation" || bad "aws/cluster: the group is not tied to the reservation"
+grep -q 'instance_match_criteria *= *"targeted"' $M && grep -q 'capacity_reservation_id *= *aws_ec2_capacity_reservation.brokers\[each.key\].id' $M \
+  && ok "aws/cluster: machines launch only into their zone's own reservation" || bad "aws/cluster: the group is not tied to the reservation"
 grep -q 'protect_from_scale_in *= *true' $M && grep -q 'suspended_processes *= *\["ReplaceUnhealthy", "AZRebalance"\]' $M && grep -Eq 'min_size *= *0' $M \
   && ok "aws/cluster: AWS never replaces or picks a broker's machine itself" || bad "aws/cluster: scale-in protection, suspended processes or min_size 0 is missing"
 grep -q 'recommended' $M && bad "aws/cluster: the node image is not pinned" || ok "aws/cluster: the node image is pinned"

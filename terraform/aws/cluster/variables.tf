@@ -2,22 +2,31 @@ variable "region" {
   type = string
 }
 
-variable "zone" {
-  description = "The zone the brokers are placed in. One zone per cluster."
-  type        = string
+variable "zones" {
+  description = "The zones that hold this cluster's brokers: one, or three with the brokers spread evenly. Never two."
+  type        = list(string)
+
+  validation {
+    condition     = contains([1, 3], length(var.zones))
+    error_message = "zones must have one entry or three, got ${length(var.zones)}: a cluster is in one zone or spread evenly over three."
+  }
+  validation {
+    condition     = length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones lists a zone more than once: ${join(", ", var.zones)}."
+  }
 }
 
 variable "vpc_id" {
   type = string
 }
 
-variable "subnet_id" {
-  description = "The install's private subnet in that zone."
-  type        = string
+variable "subnet_ids" {
+  description = "The install's private subnet in each of the cluster's zones, by zone."
+  type        = map(string)
 
   validation {
-    condition     = startswith(var.subnet_id, "subnet-")
-    error_message = "subnet_id is empty or not a subnet: the install has no subnet in this zone."
+    condition     = alltrue([for s in values(var.subnet_ids) : startswith(s, "subnet-")])
+    error_message = "subnet_ids has a value that is empty or not a subnet: the install has no subnet in that zone."
   }
 }
 

@@ -211,7 +211,7 @@ export default function ClusterDetailPage() {
           <div className="empty-state"><p>No brokers are running.</p></div>
         ) : (
           <table className="data-table">
-            <thead><tr><th>Broker</th><th>State</th><th>Zone</th><th>Node</th><th>Node IP</th><th>Pod IP</th></tr></thead>
+            <thead><tr><th>Broker</th><th>State</th><th title="The zone of the broker's node, which is also its Redpanda rack">Zone (rack)</th><th>Node</th><th>Node IP</th><th>Pod IP</th></tr></thead>
             <tbody>
               {brokers.map(b => (
                 <tr key={b.pod}>

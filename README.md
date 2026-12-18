@@ -17,6 +17,7 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 - [Use it](#use-it)
 - [Tear it down](#tear-it-down)
 - [On AWS](#on-aws)
+- [Upgrade notes](#upgrade-notes)
 - [Limits of this version](#limits-of-this-version)
 - [Not yet verified on a real cluster](#not-yet-verified-on-a-real-cluster)
 - [End-to-end checklist](#end-to-end-checklist)
@@ -334,6 +335,10 @@ make uninstall CLOUD=aws
 ```
 
 It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the API callers' private load balancer if there is one, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted.
+
+## Upgrade notes
+
+- **Past 0.1.9: delete every cluster before upgrading.** A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
 
 ## Limits of this version
 

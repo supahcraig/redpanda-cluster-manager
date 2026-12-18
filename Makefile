@@ -9,6 +9,7 @@ render-check:
 
 terraform-test:
 	terraform/cluster/tests/validation.sh
+	terraform/aws/cluster/tests/validation.sh
 
 frontend-test:
 	cd frontend && npx vitest run

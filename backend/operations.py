@@ -10,8 +10,18 @@ from clouds import get_cloud
 from terraform_runner import Stockout
 
 
-def tf_variables(ctx, zone, definition=None):
-    return get_cloud().tf_variables(ctx.settings, definition or ctx.definition, zone, ctx.nodeport)
+def tf_variables(ctx, zones, definition=None):
+    """The cluster module's variables for brokers spread evenly over `zones`, a list."""
+    return get_cloud().tf_variables(ctx.settings, definition or ctx.definition, list(zones), ctx.nodeport)
+
+
+def secured_zones(ctx):
+    """The zones the cluster's machines are in. One in this version: the zone recorded when it was secured."""
+    return [ctx.zone] if ctx.zone else []
+
+
+def _where(zones):
+    return ", ".join(zones)
 
 
 def candidate_zones(ctx):
@@ -31,7 +41,7 @@ async def reserve_and_create(ctx):
         # something may exist in this zone, and a retry must come back to it and never move.
         await ctx.save_zone(zone)
         try:
-            await ctx.terraform.apply(d.name, tf_variables(ctx, zone), ctx.emit)
+            await ctx.terraform.apply(d.name, tf_variables(ctx, [zone]), ctx.emit)
         except Stockout as e:                 # the reservation was refused, so nothing exists in this zone
             await ctx.save_zone(None)
             ctx.emit(f"{zone}: no capacity ({e})")
@@ -149,8 +159,9 @@ async def delete_claims(ctx):
 
 
 async def destroy_nodes(ctx):
-    zone = candidate_zones(ctx)[0]            # with nothing built, any valid zone satisfies the module
-    await ctx.terraform.destroy(ctx.definition.name, tf_variables(ctx, zone), ctx.emit)
+    # Terraform destroys whatever its state holds. With nothing built, any valid zone satisfies the module.
+    zones = secured_zones(ctx) or candidate_zones(ctx)[:1]
+    await ctx.terraform.destroy(ctx.definition.name, tf_variables(ctx, zones), ctx.emit)
     await ctx.save_zone(None)
 
 
@@ -171,19 +182,20 @@ def _target(ctx):
 
 
 async def grow_nodes(ctx):
-    """Resize the reservation and the node pool in the cluster's own zone. A refusal changes nothing."""
-    d, target = ctx.definition, _target(ctx)
-    if not ctx.zone:
+    """Resize the reservations and the node pool in the cluster's own zones. A refusal changes nothing."""
+    d, target, zones = ctx.definition, _target(ctx), secured_zones(ctx)
+    if not zones:
         raise RuntimeError("no zone is recorded for this cluster, so its machines cannot be added to")
+    where = _where(zones)
     grown = d.model_copy(update={"brokers": target})
-    ctx.emit(f"{ctx.zone}: asking for {target} x {d.machine_type} in all (now {d.brokers})")
+    ctx.emit(f"{where}: asking for {target} x {d.machine_type} in all (now {d.brokers})")
     try:
-        await ctx.terraform.apply(d.name, tf_variables(ctx, ctx.zone, grown), ctx.emit)
+        await ctx.terraform.apply(d.name, tf_variables(ctx, zones, grown), ctx.emit)
     except Stockout as e:
-        raise RuntimeError(f"{ctx.zone}: no capacity for more brokers ({e}). Nothing was changed; "
+        raise RuntimeError(f"{where}: no capacity for more brokers ({e}). Nothing was changed; "
                            "the cluster carries on as it was.") from None
     await ctx.save_definition(grown)
-    ctx.emit(f"{ctx.zone}: capacity secured; the added machines bill from now")
+    ctx.emit(f"{where}: capacity secured; the added machines bill from now")
 
 
 async def _status(ctx):
@@ -216,8 +228,8 @@ async def find_broker(ctx):
     if not match:
         raise RuntimeError(f"Redpanda lists no broker at {pod}; its brokers are "
                            f"{', '.join(str(b.get('internal_rpc_address')) for b in brokers)}")
-    await ctx.remember(pod=pod, broker_id=match[0]["node_id"], node=info.node)
-    ctx.emit(f"{pod} is broker ID {match[0]['node_id']}, on machine {info.node}")
+    await ctx.remember(pod=pod, broker_id=match[0]["node_id"], node=info.node, zone=info.zone)
+    ctx.emit(f"{pod} is broker ID {match[0]['node_id']}, on machine {info.node}" + (f" in {info.zone}" if info.zone else ""))
 
 
 async def _leave_cluster(ctx, recover):
@@ -331,7 +343,9 @@ async def delete_machine(ctx):
         return
     if any(b.node == node for b in (await _status(ctx)).brokers):
         raise RuntimeError(f"{node} still runs a broker, so it is not deleted. Nothing was removed.")
-    await ctx.cloud.delete_node(ctx.settings, ctx.zone, node, ctx.emit)
+    # The machine's own zone, read from its node's zone label when the broker was found; the cluster's zone if
+    # the node had none.
+    await ctx.cloud.delete_node(ctx.settings, ctx.params.get("zone") or ctx.zone, node, ctx.emit)
     start = time.monotonic()
     while node in await ctx.kube.nodes(d.name):
         if time.monotonic() - start >= ctx.settings.node_timeout_s:
@@ -348,7 +362,7 @@ async def shrink_reservation(ctx):
         # Terraform would lower the pool's size and GKE would choose which machine goes: possibly a live broker's.
         raise RuntimeError(f"the node pool has {machines} machines for {d.brokers} brokers, so it is not resized. "
                            "The removed broker's machine must be deleted first.")
-    await ctx.terraform.apply(d.name, tf_variables(ctx, ctx.zone), ctx.emit)
+    await ctx.terraform.apply(d.name, tf_variables(ctx, secured_zones(ctx)), ctx.emit)
     ctx.emit("the reservation now covers only the brokers that are left")
 
 

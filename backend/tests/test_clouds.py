@@ -31,8 +31,8 @@ def test_gcp_derive_matches_shapes():
 
 def test_gcp_tf_variables_unchanged():
     d = ClusterDefinition(**DEFN)
-    assert get_cloud().tf_variables(SETTINGS, d, "us-central1-c", 31100) == {
-        "project_id": "p", "region": "us-central1", "zone": "us-central1-c", "vpc_id": "projects/p/global/networks/v",
+    assert get_cloud().tf_variables(SETTINGS, d, ["us-central1-c"], 31100) == {
+        "project_id": "p", "region": "us-central1", "zones": ["us-central1-c"], "vpc_id": "projects/p/global/networks/v",
         "host_cluster": "cm-host", "host_cluster_location": "us-central1-a", "node_service_account": "nodes@p.iam",
         "cluster_name": "t1", "machine_type": "n2d-standard-8", "broker_count": 3, "local_ssd_count": 2,
         "kafka_nodeport": 31100, "client_cidrs": ["10.1.0.0/16"],
@@ -47,13 +47,19 @@ def test_gcp_stockout_markers_and_import_ids():
     cloud = get_cloud()
     assert cloud.stockout_markers == ("ZONE_RESOURCE_POOL_EXHAUSTED", "GCE_STOCKOUT", "does not have enough resources")
     assert cloud.reservation_address == "google_compute_reservation.brokers"
-    variables = cloud.tf_variables(SETTINGS, ClusterDefinition(**DEFN), "us-central1-c", 31100)
+    variables = cloud.tf_variables(SETTINGS, ClusterDefinition(**DEFN), ["us-central1-c"], 31100)
     assert cloud.import_ids(variables) == {
-        "google_compute_reservation.brokers": "projects/p/zones/us-central1-c/reservations/cm-t1-brokers",
+        'google_compute_reservation.brokers["us-central1-c"]': "projects/p/zones/us-central1-c/reservations/cm-t1-brokers",
         "google_container_node_pool.brokers": "p/us-central1-a/cm-host/cm-t1",
         "google_compute_firewall.clients[0]": "projects/p/global/firewalls/cm-t1-clients",
     }
     assert "google_compute_firewall.clients[0]" not in cloud.import_ids({**variables, "client_cidrs": []})
+    # Three zones: a reservation of the one name in each, and still one node pool.
+    three = cloud.import_ids({**variables, "zones": ["us-central1-a", "us-central1-b", "us-central1-c"]})
+    assert [a for a in three if a.startswith("google_compute_reservation")] == [
+        f'google_compute_reservation.brokers["us-central1-{z}"]' for z in "abc"]
+    assert three['google_compute_reservation.brokers["us-central1-b"]'] == "projects/p/zones/us-central1-b/reservations/cm-t1-brokers"
+    assert "google_container_node_pool.brokers" in three
 
 
 def test_gcp_candidate_zones_are_the_installs():

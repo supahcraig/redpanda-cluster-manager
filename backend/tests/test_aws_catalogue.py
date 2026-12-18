@@ -125,11 +125,30 @@ def test_zone_names_follow_the_cloud_aws(aws):
 
 
 def test_aws_tf_variables(aws):
-    assert aws.tf_variables(SETTINGS, ClusterDefinition(**DEFN), "us-east-2b", 31100) == {
-        "region": "us-east-2", "zone": "us-east-2b", "vpc_id": "vpc-1", "subnet_id": "subnet-b", "host_cluster": "cm-host",
+    assert aws.tf_variables(SETTINGS, ClusterDefinition(**DEFN), ["us-east-2b"], 31100) == {
+        "region": "us-east-2", "zones": ["us-east-2b"], "vpc_id": "vpc-1", "subnet_ids": {"us-east-2b": "subnet-b"},
+        "host_cluster": "cm-host",
         "node_instance_profile": "cm-host-brokers", "host_security_group": "sg-host", "cluster_name": "t1",
         "instance_type": "i4i.4xlarge", "architecture": "x86_64", "broker_count": 3, "kafka_nodeport": 31100,
         "client_cidrs": ["10.0.0.0/16"]}
+
+
+def test_aws_tf_variables_carry_a_subnet_for_each_zone_and_leave_out_a_zone_without_one(aws):
+    three = aws.tf_variables(SETTINGS, ClusterDefinition(**DEFN), ["us-east-2a", "us-east-2b", "us-east-2c"], 31100)
+    assert three["zones"] == ["us-east-2a", "us-east-2b", "us-east-2c"]
+    assert three["subnet_ids"] == {"us-east-2a": "subnet-a", "us-east-2b": "subnet-b", "us-east-2c": "subnet-c"}
+    # The module's preflight names the zone the install has no subnet in.
+    assert aws.tf_variables(SETTINGS, ClusterDefinition(**DEFN), ["us-east-2d"], 31100)["subnet_ids"] == {}
+
+
+def test_import_ids_name_each_zones_own_resources():
+    m = Machines()
+    seen = []
+    m.describe_auto_scaling_groups = lambda AutoScalingGroupNames: seen.append(AutoScalingGroupNames[0]) or {"AutoScalingGroups": []}
+    m.describe_launch_templates = lambda Filters: {"LaunchTemplates": []}
+    m.describe_capacity_reservations = lambda Filters: {"CapacityReservations": []}
+    machines_cloud(m).import_ids({**VARIABLES, "zones": ["us-east-2a", "us-east-2b", "us-east-2c"]})
+    assert seen == ["cm-t1-us-east-2a", "cm-t1-us-east-2b", "cm-t1-us-east-2c"]
 
 
 def test_aws_backend_config(aws):
@@ -226,7 +245,7 @@ def test_a_recorded_machine_derives_without_ec2(aws):
     d = ClusterDefinition(**{**DEFN, "machine_type": "m7gd.16xlarge", "disks": None})
     set_cloud(offline)
     assert ClusterDefinition.stored(d.model_dump()).derived().arch == "arm64"
-    assert offline.tf_variables(SETTINGS, ClusterDefinition.stored(d.model_dump()), "us-east-2a", 31100)["architecture"] == "arm64"
+    assert offline.tf_variables(SETTINGS, ClusterDefinition.stored(d.model_dump()), ["us-east-2a"], 31100)["architecture"] == "arm64"
 
 
 def test_the_real_client_gives_up_quickly():
@@ -244,16 +263,16 @@ class Machines:
         self.terminated = []
 
     def describe_capacity_reservations(self, Filters):
-        assert {"Name": "tag:Name", "Values": ["cm-t1-brokers"]} in Filters
+        assert {"Name": "tag:Name", "Values": ["cm-t1-us-east-2a-brokers"]} in Filters
         assert {"Name": "state", "Values": ["active", "pending"]} in Filters     # a cancelled one is not adopted
         return {"CapacityReservations": [{"CapacityReservationId": r} for r in self.reservations]}
 
     def describe_launch_templates(self, Filters):
-        assert Filters == [{"Name": "launch-template-name", "Values": ["cm-t1"]}]
+        assert Filters == [{"Name": "launch-template-name", "Values": ["cm-t1-us-east-2a"]}]
         return {"LaunchTemplates": [{"LaunchTemplateId": t} for t in self.templates]}
 
     def describe_auto_scaling_groups(self, AutoScalingGroupNames):
-        assert AutoScalingGroupNames == ["cm-t1"]
+        assert AutoScalingGroupNames == ["cm-t1-us-east-2a"]
         return {"AutoScalingGroups": [{"AutoScalingGroupName": g} for g in self.groups]}
 
     def describe_security_groups(self, Filters):
@@ -271,7 +290,7 @@ class Machines:
         self.terminated.append((InstanceId, ShouldDecrementDesiredCapacity))
 
 
-VARIABLES = {"cluster_name": "t1", "vpc_id": "vpc-1", "zone": "us-east-2a"}
+VARIABLES = {"cluster_name": "t1", "vpc_id": "vpc-1", "zones": ["us-east-2a"]}
 NODE = "ip-10-3-1-7.us-east-2.compute.internal"
 
 
@@ -280,14 +299,14 @@ def machines_cloud(m):
 
 
 def test_leftovers_of_a_cut_off_run_are_found_by_name_for_adoption():
-    m = Machines(reservations=["cr-0abc"], templates=["lt-0abc"], groups=["cm-t1"], security_groups=["sg-0abc"])
+    m = Machines(reservations=["cr-0abc"], templates=["lt-0abc"], groups=["cm-t1-us-east-2a"], security_groups=["sg-0abc"])
     assert machines_cloud(m).import_ids(VARIABLES) == {
-        "aws_ec2_capacity_reservation.brokers": "cr-0abc", "aws_security_group.brokers": "sg-0abc",
-        "aws_launch_template.brokers": "lt-0abc", "aws_autoscaling_group.brokers": "cm-t1"}
+        'aws_ec2_capacity_reservation.brokers["us-east-2a"]': "cr-0abc", "aws_security_group.brokers": "sg-0abc",
+        'aws_launch_template.brokers["us-east-2a"]': "lt-0abc", 'aws_autoscaling_group.brokers["us-east-2a"]': "cm-t1-us-east-2a"}
 
 
 def test_only_what_exists_is_offered_for_adoption():
-    assert machines_cloud(Machines(reservations=["cr-0abc"])).import_ids(VARIABLES) == {"aws_ec2_capacity_reservation.brokers": "cr-0abc"}
+    assert machines_cloud(Machines(reservations=["cr-0abc"])).import_ids(VARIABLES) == {'aws_ec2_capacity_reservation.brokers["us-east-2a"]': "cr-0abc"}
     assert machines_cloud(Machines()).import_ids(VARIABLES) == {}
 
 

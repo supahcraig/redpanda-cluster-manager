@@ -81,7 +81,7 @@ async def test_terraform_gets_the_definition(sessions_ready):
     await rig.run("bring up")
     _, cluster, variables = rig.tf.calls[0]
     assert cluster == "t1" and variables == {
-        "project_id": "p", "region": "us-central1", "zone": "us-central1-c", "vpc_id": "vpc", "host_cluster": "host",
+        "project_id": "p", "region": "us-central1", "zones": ["us-central1-c"], "vpc_id": "vpc", "host_cluster": "host",
         "host_cluster_location": "us-central1-a", "node_service_account": "nodes@p", "cluster_name": "t1", "machine_type": "n2d-standard-16",
         "broker_count": 3, "local_ssd_count": 4, "kafka_nodeport": 31100, "client_cidrs": ["10.1.0.0/16"]}
 
@@ -100,7 +100,8 @@ async def test_any_zone_uses_the_first_with_capacity(sessions_ready):
     op = await rig.run("bring up")
     c = await rig.cluster()
     assert op.status == "done" and c.zone == "us-central1-c"
-    assert [v["zone"] for _, _, v in rig.tf.calls] == ["us-central1-a", "us-central1-b", "us-central1-c"]
+    # "Any zone" still tries one zone at a time, each as a one-zone list.
+    assert [v["zones"] for _, _, v in rig.tf.calls] == [["us-central1-a"], ["us-central1-b"], ["us-central1-c"]]
     out = op.steps[0].output
     assert "us-central1-a: no capacity" in out and "us-central1-b: no capacity" in out and "us-central1-c: capacity secured" in out
 
@@ -121,7 +122,7 @@ async def test_a_retry_of_any_zone_stays_in_the_zone_already_secured(sessions_re
     op = await rig.engine.retry(rig.cid)
     await rig.engine.wait(op.id)
     assert (await rig.cluster()).state == "running"
-    assert {v["zone"] for _, _, v in rig.tf.calls} == {"us-central1-a"}
+    assert all(v["zones"] == ["us-central1-a"] for _, _, v in rig.tf.calls)
 
 
 async def test_other_terraform_errors_are_not_treated_as_stockouts(sessions_ready):
@@ -182,7 +183,7 @@ async def test_bring_down_destroys_in_the_zone_that_was_secured(sessions_ready):
     rig = await Rig(tf=FakeTerraform(stockout_zones={"us-central1-a"}), zones=["any"]).create()
     await rig.run("bring up")
     await rig.run("bring down")
-    assert rig.tf.calls[-1][0] == "destroy" and rig.tf.calls[-1][2]["zone"] == "us-central1-b"
+    assert rig.tf.calls[-1][0] == "destroy" and rig.tf.calls[-1][2]["zones"] == ["us-central1-b"]
 
 
 async def test_delete_removes_everything(sessions_ready):
@@ -202,11 +203,11 @@ async def test_the_zone_is_recorded_before_terraform_runs(sessions_ready):
     apply = rig.tf.apply
 
     async def spy(cluster, variables, emit):
-        seen.append((variables["zone"], (await rig.cluster()).zone))
+        seen.append((variables["zones"], (await rig.cluster()).zone))
         return await apply(cluster, variables, emit)
     rig.tf.apply = spy
     await rig.run("bring up")
-    assert seen == [("us-central1-a", "us-central1-a"), ("us-central1-b", "us-central1-b")]
+    assert seen == [(["us-central1-a"], "us-central1-a"), (["us-central1-b"], "us-central1-b")]
     assert (await rig.cluster()).zone == "us-central1-b"
 
 

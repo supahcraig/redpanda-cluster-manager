@@ -2,7 +2,8 @@
 # Render the Redpanda resource for two definitions and check that the pinned
 # redpanda chart accepts each clusterSpec as its values (which is what the
 # operator does with it), exposes exactly one NodePort (the cluster's), pins
-# the brokers to the cluster's own node pool and renders no TLS resources.
+# the brokers to the cluster's own node pool, sets each broker's rack to its
+# node's zone and renders no TLS resources.
 # Needs helm and the redpanda chart repo; touches no cluster.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,6 +36,12 @@ PY
   grep -q "nodePort: $port" "$WORK/chart.yaml" || fail "$name: Kafka NodePort $port is not exposed"
   if grep -q -E '^kind: (Certificate|Issuer)' "$WORK/chart.yaml"; then fail "$name: cert-manager resources rendered although TLS is off"; fi
   grep -q '^kind: ServiceMonitor' "$WORK/chart.yaml" || fail "$name: no ServiceMonitor rendered"
+  # Rack awareness: on for the cluster, each broker's rack read from its node's zone label, and the
+  # permission to read its node.
+  grep -q '"enable_rack_awareness":"true"' "$WORK/chart.yaml" || fail "$name: enable_rack_awareness is not set to true"
+  grep -q "grep '\"topology.kubernetes.io/zone\"'" "$WORK/chart.yaml" || fail "$name: the brokers' rack is not read from the node's zone label"
+  grep -q 'redpanda config set redpanda.rack' "$WORK/chart.yaml" || fail "$name: no broker rack is set"
+  grep -q "name: redpanda-cm-$name-rack-awareness" "$WORK/chart.yaml" || fail "$name: no rack-awareness ClusterRole for reading nodes"
   echo "render-check: OK ($name: $brokers x $machine, $disks disks, port $port)"
 }
 

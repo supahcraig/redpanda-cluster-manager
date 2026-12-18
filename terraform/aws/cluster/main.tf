@@ -2,6 +2,32 @@ locals {
   prefix = "cm-${var.cluster_name}"
   image  = "amazon-eks-node-al2023-${var.architecture}-standard-${var.kubernetes_version}-${var.node_image_release}"
   ports  = [var.kafka_nodeport, 9644]
+
+  # The brokers are spread evenly; the preflight check refuses a count that does not divide.
+  brokers_per_zone = floor(var.broker_count / length(var.zones))
+  zones            = toset(var.zones)
+  # Each zone's own resources are named for it as well as for the cluster.
+  zone_prefix = { for z in var.zones : z => "${local.prefix}-${z}" }
+  # A zone of the region: us-east-2a, or a Local Zone such as us-east-1-bos-1a.
+  in_region = "^${var.region}(-[a-z]+-[0-9]+)?[a-z]$"
+}
+
+# Checks that involve more than one variable. They fail the plan, before any API call.
+resource "terraform_data" "preflight" {
+  lifecycle {
+    precondition {
+      condition     = alltrue([for z in var.zones : can(regex(local.in_region, z))])
+      error_message = "zone ${join(", ", [for z in var.zones : z if !can(regex(local.in_region, z))])} is not in region ${var.region}."
+    }
+    precondition {
+      condition     = var.broker_count % length(var.zones) == 0
+      error_message = "broker_count ${var.broker_count} cannot be spread evenly over ${length(var.zones)} zones: it must be a multiple of ${length(var.zones)}."
+    }
+    precondition {
+      condition     = alltrue([for z in var.zones : contains(keys(var.subnet_ids), z)])
+      error_message = "the install has no private subnet in zone ${join(", ", [for z in var.zones : z if !contains(keys(var.subnet_ids), z)])}."
+    }
+  }
 }
 
 data "aws_eks_cluster" "host" {
@@ -13,25 +39,30 @@ data "aws_ssm_parameter" "image" {
   name = "/aws/service/eks/optimized-ami/${var.kubernetes_version}/amazon-linux-2023/${var.architecture}/standard/${local.image}/image_id"
 }
 
-# Reserve the brokers' machines before the group asks for them. A zone without capacity fails the
-# apply here, with InsufficientInstanceCapacity, and nothing else is created. A reservation bills
-# from creation.
+# Reserve the brokers' machines before the groups ask for them, one reservation per zone (a
+# reservation is for one zone). A zone without capacity fails the apply here, with
+# InsufficientInstanceCapacity, and nothing else is created. A reservation bills from creation.
 resource "aws_ec2_capacity_reservation" "brokers" {
+  for_each = local.zones
+
   instance_type     = var.instance_type
   instance_platform = "Linux/UNIX"
-  availability_zone = var.zone
-  instance_count    = var.broker_count
+  availability_zone = each.key
+  instance_count    = local.brokers_per_zone
   tenancy           = "default"
 
   # Only instances that name this reservation can use it, and it lasts until it is cancelled.
   instance_match_criteria = "targeted"
   end_date_type           = "unlimited"
 
-  tags = { Name = "${local.prefix}-brokers", "cluster-manager-cluster" = var.cluster_name }
+  tags = { Name = "${local.zone_prefix[each.key]}-brokers", "cluster-manager-cluster" = var.cluster_name }
+
+  depends_on = [terraform_data.preflight]
 }
 
 # Clients reach the brokers on their nodes' private IPs at this cluster's Kafka NodePort, and scrape
-# metrics from the broker pods' admin port. Pods use their node's security groups.
+# metrics from the broker pods' admin port. Pods use their node's security groups. One group for the
+# cluster: every zone's launch template puts its machines in it.
 resource "aws_security_group" "brokers" {
   name        = local.prefix
   description = "Clients of Redpanda cluster ${var.cluster_name}"
@@ -52,8 +83,11 @@ resource "aws_vpc_security_group_ingress_rule" "clients" {
   to_port           = each.value[1]
 }
 
+# One launch template per zone, because a launch template names one capacity reservation.
 resource "aws_launch_template" "brokers" {
-  name          = local.prefix
+  for_each = local.zones
+
+  name          = local.zone_prefix[each.key]
   image_id      = nonsensitive(data.aws_ssm_parameter.image.value)
   instance_type = var.instance_type
 
@@ -67,7 +101,7 @@ resource "aws_launch_template" "brokers" {
   # Launch into the reservation or not at all: never onto unreserved capacity.
   capacity_reservation_specification {
     capacity_reservation_target {
-      capacity_reservation_id = aws_ec2_capacity_reservation.brokers.id
+      capacity_reservation_id = aws_ec2_capacity_reservation.brokers[each.key].id
     }
   }
 
@@ -122,18 +156,21 @@ resource "aws_launch_template" "brokers" {
   }
 }
 
-# One broker per node, in this cluster's own group of the host cluster.
+# One broker per node, in this cluster's own group of the host cluster: one group per zone, in that
+# zone's private subnet, so each launches only into its own zone's reservation.
 resource "aws_autoscaling_group" "brokers" {
-  name                = local.prefix
-  vpc_zone_identifier = [var.subnet_id]
-  desired_capacity    = var.broker_count
-  max_size            = var.broker_count
+  for_each = local.zones
+
+  name                = local.zone_prefix[each.key]
+  vpc_zone_identifier = [var.subnet_ids[each.key]]
+  desired_capacity    = local.brokers_per_zone
+  max_size            = local.brokers_per_zone
   # 0, so that one specific machine can be terminated with the group shrinking by one (removing a broker).
   min_size = 0
 
   launch_template {
-    id      = aws_launch_template.brokers.id
-    version = aws_launch_template.brokers.latest_version
+    id      = aws_launch_template.brokers[each.key].id
+    version = aws_launch_template.brokers[each.key].latest_version
   }
 
   # A replaced machine comes back with empty disks, so AWS must not replace or pick one on its own:

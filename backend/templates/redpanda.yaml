@@ -16,8 +16,15 @@ spec:
       persistentVolume:
         enabled: true
 
+    # Each broker's rack is its node's zone. The chart's configurator reads the node from the
+    # Kubernetes API at start-up and finds this key in it (the cloud sets it as a node label), and
+    # enable_rack_awareness is set for the cluster. Reading the node needs the chart's
+    # rack-awareness ClusterRole, which it makes with rbac.enabled and serviceAccount.create (both
+    # chart defaults, left as they are). Checked against the redpanda chart 26.3.1's templates.
+    # With one zone every broker has the same rack. render.py keeps both fields as they are here.
     rackAwareness:
-      enabled: false
+      enabled: true
+      nodeAnnotation: topology.kubernetes.io/zone
 
     # Clients in the VPC reach each broker on its node's internal IP at the cluster's
     # Kafka NodePort. The chart sets HOST_IP_ADDRESS from the pod's status.hostIP.

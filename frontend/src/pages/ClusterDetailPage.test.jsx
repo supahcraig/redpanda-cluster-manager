@@ -64,6 +64,15 @@ test('the name, state, region and secured zone are at the top', async () => {
   expect(within(head).getByTestId('cluster-region')).toHaveTextContent('us-central1')
 })
 
+test("each broker's zone is shown as its rack", async () => {
+  mock()
+  show()
+  const header = await screen.findByRole('columnheader', { name: 'Zone (rack)' })
+  const row = (await screen.findByText('redpanda-0')).closest('tr')
+  const column = [...header.parentNode.children].indexOf(header)
+  expect(row.children[column]).toHaveTextContent('us-central1-c')
+})
+
 test('definition and storage are shown', async () => {
   mock()
   show()

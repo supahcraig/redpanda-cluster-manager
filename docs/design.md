@@ -42,8 +42,25 @@ this assumption; it was not stated by them.)
 - Machine families other than N2D standard.
 - Clusters spread over several zones (owner: a future phase). Each cluster is in one zone. The
   definition stores its zones as a list with exactly one entry, so that phase extends the list
-  (a broker count per zone, a reservation and node pool per zone, rack awareness set to the zone)
-  without changing saved definitions.
+  without changing saved definitions. The rule, which is fixed: a cluster is in **exactly one zone
+  or exactly three, never two**, and across three zones the brokers are **always spread evenly**,
+  so the broker count is a multiple of three. It is delivered in two steps.
+  - **Step 1 (done, 2026-12-18): the shape, still one zone.** Both per-cluster modules take
+    `zones`, a list, and refuse anything but one or three entries, a broker count that does not
+    divide evenly, and a zone outside the region. What is tied to a zone exists once per zone:
+    on GCP a reservation in each zone, all of one name, consumed by one node pool whose
+    `node_locations` are the zones (GKE consumes a specific reservation in a multi-zone pool only
+    when one of exactly that name and machine properties exists in each zone; `node_count` is per
+    zone); on AWS a capacity reservation, a launch template naming it and an Auto Scaling group in
+    that zone's subnet, per zone. The client firewall rule or security group, the label and the
+    taint stay one per cluster and cover every zone. The backend passes the zone list (and on
+    AWS a subnet per zone) everywhere, and deletes a removed broker's machine in its own node's
+    zone. Rack awareness is on and owned by the tool: each broker's rack is its node's
+    `topology.kubernetes.io/zone`, and the broker table shows that zone as "Zone (rack)". The
+    validator still accepts one zone only, and the recorded zone is still one value.
+  - **Step 2: three zones.** Lifts the validator's limit; records the zones a cluster holds;
+    "any zone" for three zones; reserving in every zone or releasing everything; adding and
+    removing brokers three at a time.
 - Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and
   possibly OCI are later, separate releases.
 - Network disks (Persistent Disk, Hyperdisk). A future requirement: the definition carries a

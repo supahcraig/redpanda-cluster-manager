@@ -221,11 +221,13 @@ class Aws(Cloud):
         return {"type": t.name, "vcpus": t.vcpus, "memory_gib": t.memory_mib // 1024, "arch": t.arch,
                 "disks": t.disks, "disk_gb": t.disk_gb}
 
-    def tf_variables(self, settings, definition, zone, nodeport):
+    def tf_variables(self, settings, definition, zones, nodeport):
         s, d = settings, definition
         subnets = dict(pair.strip().split("=", 1) for pair in s.subnet_ids.split(",") if "=" in pair)
         return {
-            "region": s.region, "zone": zone, "vpc_id": s.vpc_id, "subnet_id": subnets.get(zone, ""),
+            # A zone the install has no subnet in is left out of subnet_ids; the module then refuses it by name.
+            "region": s.region, "zones": list(zones), "vpc_id": s.vpc_id,
+            "subnet_ids": {z: subnets[z] for z in zones if subnets.get(z)},
             "host_cluster": s.host_cluster, "node_instance_profile": s.node_instance_profile,
             "host_security_group": s.host_security_group,
             "cluster_name": d.name, "instance_type": d.machine_type,
@@ -248,16 +250,16 @@ class Aws(Cloud):
         """AWS names most things with generated IDs, so what a cut-off run left behind is looked up by the name
         Terraform gave it. Only what exists is returned."""
         prefix = f"cm-{variables['cluster_name']}"
-        found = {
-            self.reservation_address: self.ec2.reservations(f"{prefix}-brokers"),
-            "aws_security_group.brokers": self.ec2.security_groups(prefix, variables["vpc_id"]),
-            "aws_launch_template.brokers": self.ec2.launch_templates(prefix),
-            "aws_autoscaling_group.brokers": self.ec2.groups(prefix),
-        }
+        found = {"aws_security_group.brokers": self.ec2.security_groups(prefix, variables["vpc_id"])}
+        for zone in variables["zones"]:           # a reservation, launch template and group per zone
+            here = f"{prefix}-{zone}"
+            found[f'{self.reservation_address}["{zone}"]'] = self.ec2.reservations(f"{here}-brokers")
+            found[f'aws_launch_template.brokers["{zone}"]'] = self.ec2.launch_templates(here)
+            found[f'aws_autoscaling_group.brokers["{zone}"]'] = self.ec2.groups(here)
         many = [(address, ids) for address, ids in found.items() if len(ids) > 1]
         if many:
             address, ids = many[0]
-            what = "capacity reservations" if address == self.reservation_address else f"resources for {address}"
+            what = "capacity reservations" if address.startswith(self.reservation_address) else f"resources for {address}"
             raise RuntimeError(f"{len(ids)} {what} are named for this cluster ({', '.join(ids)}); "
                                "cancel the one that is not in use, then retry")
         return {address: ids[0] for address, ids in found.items() if ids}

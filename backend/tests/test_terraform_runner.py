@@ -7,7 +7,7 @@ from fakes import FakeTerraform
 from terraform_runner import Stockout, TerraformError, TerraformRunner
 
 STUBS = os.path.join(os.path.dirname(__file__), "stubs")
-VARS = {"cluster_name": "t1", "zone": "us-central1-c", "broker_count": 3}
+VARS = {"cluster_name": "t1", "zones": ["us-central1-c"], "broker_count": 3}
 STOCKOUT = ("Error waiting for creating Reservation: The zone 'projects/p/zones/us-central1-c' does not have "
             "enough resources available to fulfill the request. (ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS)")
 
@@ -103,13 +103,13 @@ async def test_variables_are_written_as_json_tfvars(stub):
 
 
 async def test_destroy_runs_destroy(stub):
-    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers\ngoogle_container_node_pool.brokers\ngoogle_compute_firewall.clients[0]\n")
+    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers[\"us-central1-c\"]\ngoogle_container_node_pool.brokers\ngoogle_compute_firewall.clients[0]\n")
     await stub.runner.destroy("t1", FULL_VARS, stub.lines.append)
     assert [a[0] for a in stub.args] == ["init", "state", "destroy"] and "-auto-approve" in stub.args[2]
 
 
 async def test_destroy_first_adopts_what_a_cut_off_run_left(stub):
-    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers\n")
+    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers[\"us-central1-c\"]\n")
     await stub.runner.destroy("t1", FULL_VARS, stub.lines.append)
     assert [a[0] for a in stub.args] == ["init", "state", "import", "import", "destroy"]
 
@@ -124,9 +124,9 @@ async def test_forget_removes_the_working_directory(stub):
 async def test_fake_holds_and_releases():
     tf, lines = FakeTerraform(stockout_zones={"us-central1-a"}), []
     with pytest.raises(Stockout, match="us-central1-a"):
-        await tf.apply("t1", {**VARS, "zone": "us-central1-a"}, lines.append)
+        await tf.apply("t1", {**VARS, "zones": ["us-central1-a"]}, lines.append)
     assert tf.held == {}
-    assert (await tf.apply("t1", VARS, lines.append))["zone"] == "us-central1-c"
+    assert (await tf.apply("t1", VARS, lines.append))["zones"] == ["us-central1-c"]
     assert tf.held == {"t1": {"reservation", "node_pool", "firewall"}}
     await tf.destroy("t1", VARS, lines.append)
     await tf.destroy("t1", VARS, lines.append)
@@ -171,7 +171,7 @@ async def test_apply_and_destroy_wait_briefly_for_the_lock(stub):
 
 async def test_a_resource_left_by_an_interrupted_run_is_adopted(stub):
     play_nth(stub, "apply", 1, error("Error creating NodePool", "googleapi: Error 409: Already exists: projects/p/zones/us-central1-a/clusters/host/nodePools/cm-t1"), rc=1)
-    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers\n")
+    stub.play("state", "terraform_data.preflight\ngoogle_compute_reservation.brokers[\"us-central1-c\"]\n")
     await stub.runner.apply("t1", FULL_VARS, stub.lines.append)
     imports = [a for a in stub.args if a[0] == "import"]
     assert [a[-2:] for a in imports] == [

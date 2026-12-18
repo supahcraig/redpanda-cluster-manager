@@ -79,7 +79,7 @@ async def test_adding_brokers_grows_the_machines_then_the_cluster(rig):
                                           "Apply Redpanda resource", "Wait for brokers"]
     assert c.state == "running" and c.definition["brokers"] == 5 and rig.replicas() == 5
     kind, _, variables = rig.tf.calls[-1]
-    assert kind == "apply" and variables["broker_count"] == 5 and variables["zone"] == c.zone
+    assert kind == "apply" and variables["broker_count"] == 5 and variables["zones"] == [c.zone]
     assert len(await rig.pods()) == 5
 
 
@@ -119,6 +119,16 @@ async def test_removing_a_broker_drains_it_before_it_is_stopped(rig):
     assert ("delete_claim", NS, "redpanda-2") in rig.kube.calls
     assert rig.cloud.deleted == [node] and node not in await rig.kube.nodes("t1")
     assert rig.tf.calls[-1][2]["broker_count"] == 2
+
+
+async def test_the_machine_is_deleted_in_the_zone_of_its_own_node(rig):
+    """With brokers over several zones the cluster has no single zone; the machine's is read from its node."""
+    status = rig.kube.statuses[NS]
+    status.brokers[2].zone = "us-central1-b"           # as the node's topology label would say
+    op = await rig.run("remove broker", {"brokers": 2, "skip_drain": False})
+    assert op.status == "done", op.error
+    assert rig.cloud.zones == ["us-central1-b"]
+    assert (await rig.cluster()).zone == "us-central1-c"
 
 
 async def test_removing_works_with_one_broker_left_and_replication_factor_one(sessions):

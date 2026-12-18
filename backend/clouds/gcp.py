@@ -29,10 +29,10 @@ class Gcp(Cloud):
             "disk_gb": shapes.GB_PER_DISK,
         }
 
-    def tf_variables(self, settings, definition, zone, nodeport):
+    def tf_variables(self, settings, definition, zones, nodeport):
         s, d = settings, definition
         return {
-            "project_id": s.project_id, "region": s.region, "zone": zone, "vpc_id": s.vpc_id,
+            "project_id": s.project_id, "region": s.region, "zones": list(zones), "vpc_id": s.vpc_id,
             "host_cluster": s.host_cluster, "host_cluster_location": s.host_cluster_location,
             "node_service_account": s.node_service_account,
             "cluster_name": d.name, "machine_type": d.machine_type, "broker_count": d.brokers,
@@ -44,10 +44,10 @@ class Gcp(Cloud):
 
     def import_ids(self, variables):
         name, project = variables["cluster_name"], variables["project_id"]
-        ids = {
-            RESERVATION: f"projects/{project}/zones/{variables['zone']}/reservations/cm-{name}-brokers",
-            NODE_POOL: f"{project}/{variables['host_cluster_location']}/{variables['host_cluster']}/cm-{name}",
-        }
+        # One reservation per zone, all of one name; one node pool over every zone.
+        ids = {f'{RESERVATION}["{zone}"]': f"projects/{project}/zones/{zone}/reservations/cm-{name}-brokers"
+               for zone in variables["zones"]}
+        ids[NODE_POOL] = f"{project}/{variables['host_cluster_location']}/{variables['host_cluster']}/cm-{name}"
         if variables.get("client_cidrs"):
             ids[FIREWALL] = f"projects/{project}/global/firewalls/cm-{name}-clients"
         return ids

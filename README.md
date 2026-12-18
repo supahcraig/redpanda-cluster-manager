@@ -1,16 +1,17 @@
 # Redpanda cluster manager
 
-A web UI and control plane for self-managed Redpanda test clusters on GCP.
+A web UI and control plane for self-managed Redpanda test clusters on GCP or AWS.
 
 You describe a cluster (machine size, broker count, local NVMe disks per broker, zone, Redpanda version, client ranges, cluster properties), bring it up next to others, see where it runs and how it is configured, and bring it down again. There are no predefined shapes.
 
 Brokers can be added to a running cluster and removed from it. Changing a running cluster's configuration is not built yet. The design is in `docs/design.md`.
 
-**What has run for real** (2026-12-09 and 10): the install into an OMB VPC, bringing clusters up, an OMB benchmark against one with its metrics scraped, and Console. Everything else has only run against stand-ins for Terraform and Kubernetes, adding and removing brokers included. See [Not yet verified](#not-yet-verified-on-a-real-cluster).
+**What has run for real.** On GCP (2026-12-09 and 10): the install into an OMB VPC, bringing clusters up, an OMB benchmark against one with its metrics scraped, and Console. On AWS (2026-12-12 to 18): the install into an OMB VPC, the platform and UI, and a cluster brought up and down. Everything else has only run against stand-ins for Terraform and Kubernetes, adding and removing brokers included, and so has everything since 0.1.9 (zones as a list, rack awareness). See [Not yet verified](#not-yet-verified-on-a-real-cluster).
 
 ## Contents
 
 - [What it does](#what-it-does)
+- [How it fits together](#how-it-fits-together)
 - [How it works with OMB](#how-it-works-with-omb)
 - [Try it without a cloud](#try-it-without-a-cloud)
 - [Bring it up](#bring-it-up)
@@ -25,9 +26,10 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 
 ## What it does
 
-- **One host GKE cluster per install**, in one region of one project. The control plane runs in it. Another region or project is another install.
-- **Each Redpanda cluster is a node pool and a namespace of that host cluster.** Its nodes are labelled and tainted for it alone, its namespace is `cm-<name>`, and it has its own Kafka NodePort. No cluster gets a Kubernetes cluster of its own, so a bring-up takes minutes, not the half hour a new GKE cluster takes.
-- **Machines come from Terraform, Redpanda from the operator.** For each cluster the control plane runs a small Terraform module (a capacity reservation, the node pool, a firewall rule), then writes a Redpanda resource that the Redpanda Operator carries out.
+- **One host Kubernetes cluster per install** (GKE on GCP, EKS on AWS), in one region of one project or account. The control plane runs in it. Another region, project, account or cloud is another install.
+- **Each Redpanda cluster is a group of broker machines and a namespace of that host cluster.** The machines are a node pool on GCP and an Auto Scaling group per zone on AWS. They are labelled and tainted for that cluster alone, its namespace is `cm-<name>`, and it has its own Kafka NodePort. No cluster gets a Kubernetes cluster of its own, so a bring-up takes minutes, not the half hour a new GKE or EKS cluster takes.
+- **Machines come from Terraform, Redpanda from the operator.** For each cluster the control plane runs a small Terraform module (a capacity reservation per zone, the broker machines, a client firewall rule or security group), then writes a Redpanda resource that the Redpanda Operator carries out.
+- **Each broker's rack is its machine's zone.** Rack awareness is always on and set from the node's `topology.kubernetes.io/zone` label, with nothing to configure. A cluster is in one zone in this version, so every broker has the same rack; the broker table shows it as "Zone (rack)".
 - **Capacity is reserved first.** If a zone cannot supply the machines, the bring-up fails within seconds and nothing else is created. "Any zone" tries each configured zone in turn.
 - **A failure never gives capacity back by itself.** The cluster's page says what is held; a reservation bills from the moment it is created. Retry continues from the failed step, and Bring down releases everything.
 - **A run that is cut off is repaired on the next one.** On shutdown the control plane lets Terraform finish the resource in hand. If the pod is killed outright, the next operation on that cluster releases the stale state lock and adopts any `cm-<name>` resource that was created but not recorded.
@@ -38,9 +40,95 @@ What every cluster shares: the Kubernetes version, the operator version, the sto
 
 | When | What exists |
 |---|---|
-| After the install | The host cluster's control plane, two `n2-standard-4` system nodes, a NAT, a small state bucket |
-| While a cluster is up or failed part-way | Its reservation and node pool (the broker machines and their local SSDs) |
+| After the install | The host cluster's control plane, two system nodes (`n2-standard-4` on GCP, `m7i.xlarge` on AWS), a NAT, a small state bucket. On AWS also a load balancer each for the UI and Grafana if they are exposed |
+| While a cluster is up or failed part-way | Its reservation and broker machines (with their local NVMe disks). On AWS also its Console's load balancer, if exposed |
 | After Bring down | Nothing for that cluster; only its definition is kept |
+
+## How it fits together
+
+What an install is, and what each Redpanda cluster adds to it. The laptop runs two Terraform steps once; after that, the control plane runs one small Terraform module per cluster from inside the host cluster.
+
+```mermaid
+flowchart TB
+  subgraph laptop["Your laptop: once per install"]
+    install["install step<br/>terraform/install or terraform/aws/install"]
+    platform["platform step<br/>make deploy"]
+  end
+
+  subgraph region["One project or account, one region"]
+    bucket[("State bucket<br/>GCS or S3")]
+    subgraph vpc["VPC: its own, or the OMB rig's"]
+      subgraph host["Host cluster cm-host: GKE or EKS"]
+        subgraph system["System nodes"]
+          cp["Control plane<br/>UI + API + SQLite"]
+          op["Redpanda Operator"]
+          shared["cert-manager · csi-driver-lvm<br/>Prometheus + Grafana"]
+        end
+        subgraph a["Redpanda cluster A"]
+          anodes["Broker machines, one broker each<br/>GCP: node pool · AWS: Auto Scaling group per zone<br/>labelled and tainted for A"]
+          ans["namespace cm-A<br/>Redpanda resource · Console"]
+        end
+        subgraph b["Redpanda cluster B"]
+          bnodes["Broker machines"]
+          bns["namespace cm-B"]
+        end
+      end
+      omb["OMB workers, optional"]
+    end
+    resv["Capacity reservations<br/>one per cluster per zone"]
+  end
+
+  install -- "network, host cluster, bucket, roles" --> host
+  platform -- "Helm releases" --> system
+  cp -- "terraform apply, per cluster" --> resv
+  cp -- "per-cluster state" --> bucket
+  resv -. "consumed by" .-> anodes
+  cp -- "Redpanda resource" --> ans
+  op -- "brokers" --> anodes
+  omb -- "Kafka: node IP + the cluster's NodePort" --> anodes
+```
+
+What **Bring up** does, step by step. Capacity is asked for first, so a zone that has none refuses within seconds and nothing else is made.
+
+```mermaid
+sequenceDiagram
+  actor You
+  participant CP as Control plane
+  participant TF as Terraform: cluster module
+  participant Cloud as GCP or AWS
+  participant K8s as Host cluster
+  participant Op as Redpanda Operator
+
+  You->>CP: Bring up
+  loop each zone to try: one for a named zone, the install's zones in turn for "any zone"
+    CP->>TF: apply with zones = [zone]
+    TF->>Cloud: capacity reservation
+    alt no capacity
+      Cloud-->>TF: refused in seconds
+      TF-->>CP: stockout, nothing made: try the next zone
+    else reserved
+      TF->>Cloud: broker machines and the client firewall rule or security group
+    end
+  end
+  CP->>K8s: wait until every broker node is Ready
+  CP->>K8s: namespace cm-name, then the Redpanda resource
+  K8s->>Op: resource changed
+  Op->>K8s: one broker pod per node
+  Note over K8s: each broker sets its rack to its node's zone label
+  CP->>K8s: wait until every broker is ready, then start Console
+```
+
+Who connects to what, once a cluster is up:
+
+```mermaid
+flowchart LR
+  you["You"] -- "UI: load balancer for your address, or port-forward" --> cp["Control plane"]
+  tool["Another tool in the network,<br/>for example OMB"] -- "API: private load balancer,<br/>only if an API caller is added" --> cp
+  clients["Kafka clients in the client ranges"] -- "node IP : NodePort" --> brokers["Brokers"]
+  prom["Prometheus: this install's or OMB's"] -- "pod IP : 9644" --> brokers
+  cp -- "admin API, rpk" --> brokers
+  console["Console: one per cluster"] --> brokers
+```
 
 ## How it works with OMB
 
@@ -86,11 +174,11 @@ python3.11 -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.tx
 make local        # http://127.0.0.1:8650, or: make local PORT=9001
 ```
 
-This runs the real UI and backend against stand-ins for Terraform and Kubernetes. Bring-ups take a few seconds and always succeed. Nothing in any cloud or cluster is touched.
+You need Python 3.11 and Node.js with npm. This runs the real UI and backend against stand-ins for Terraform and Kubernetes. Bring-ups take a few seconds and always succeed. Nothing in any cloud or cluster is touched. `make local CLOUD=aws` shows the AWS forms.
 
 ## Bring it up
 
-You need: `gcloud` logged in to the project, Terraform 1.7 or later, and Helm. Docker is not needed.
+This section is the GCP install; [On AWS](#on-aws) has the AWS one, which works out its own settings. You need: `gcloud` logged in to the project, Terraform 1.7 or later, Helm, and `kubectl` (for the port-forward and for checking on things). Docker is not needed.
 
 ### 1. The image
 
@@ -187,9 +275,9 @@ Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring
 | Action | What it does |
 |---|---|
 | **New cluster** | Saves a definition. Nothing is created and nothing bills. |
-| **Bring up** | Reserves the machines, creates the node pool and firewall rule, creates the namespace, applies the Redpanda resource and waits for the brokers. |
+| **Bring up** | Reserves the machines, creates them and the client firewall rule (on AWS, security group), creates the namespace, applies the Redpanda resource and waits for the brokers. |
 | **Retry** | After a failure, continues from the step that failed. |
-| **Bring down** | Deletes the Redpanda resource and its volumes, then the node pool, reservation and firewall rule. All data is lost. The definition is kept, so it can be brought up again. |
+| **Bring down** | Deletes the Redpanda resource and its volumes, then the machines, reservation and client rule. All data is lost. The definition is kept, so it can be brought up again. |
 | **Delete** | Brings the cluster down if it was ever built, then removes its namespace and definition. |
 | **Add brokers** | On a running cluster: reserves and adds the machines, then raises the broker count. |
 | **Remove a broker** | On a running cluster: removes the highest-numbered broker and deletes its machine. |
@@ -224,13 +312,13 @@ Every cluster gets its own Redpanda Console at bring-up, and the page links to i
 - **Without**, Console stays inside the cluster and the page shows the port-forward command for it.
 - Console has no login of its own.
 
-The cluster's page shows its region and zone, each broker's zone, the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
+The cluster's page shows its region and zone, each broker's zone (which is also its rack), the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
 
 To change anything else about a cluster (machine size, disks, version, properties): bring it down, edit the definition, bring it up.
 
 ## Tear it down
 
-Delete every cluster in the UI and wait for each delete to finish. Then:
+This is the GCP teardown; [Remove it](#remove-it) under On AWS has the AWS one. Delete every cluster in the UI and wait for each delete to finish. Then:
 
 ```sh
 make uninstall
@@ -277,14 +365,14 @@ If you built an image of your own into a registry, it and its repository stay; d
 
 The same tool, installed into an AWS account instead of a GCP project. Everything above applies except where this section says otherwise. Every command takes `CLOUD=aws`; without it, `make` works on the GCP install.
 
-**None of this has run on a real AWS account yet.** It validates, plans against a real account, and runs end to end against stand-ins (`make local CLOUD=aws`). [docs/aws-design.md](docs/aws-design.md) lists what can only be settled by a first install.
+**What has run on a real account** (2026-12-12 to 18): the install into an OMB VPC, the platform and the UI, the storage driver's disk matching on `m7gd.2xlarge` nodes, and a cluster brought up and down. Adding and removing brokers, `i4i`, and machines with more than one disk have not. [docs/aws-design.md](docs/aws-design.md) lists what a real account still has to settle.
 
 ### What is different
 
 | | GCP | AWS |
 |---|---|---|
 | Host cluster | GKE `cm-host` | EKS `cm-host`, Kubernetes 1.35 |
-| A cluster's machines | A node pool and a reservation | An Auto Scaling group that can only launch into its own capacity reservation |
+| A cluster's machines | One node pool over the cluster's zones, and a reservation in each zone (all of one name) | In each zone: a capacity reservation, a launch template naming it, and an Auto Scaling group that can only launch into it (`cm-<name>-<zone>`) |
 | Machine types | `n2d-standard-N`, with a disk count you choose | Any size of the families on the **Machine families** page; the type decides the disks |
 | Who can connect | A firewall rule | A security group rule |
 | UI, Grafana, Console addresses | Reserved IPs; Console is a port on the UI's address | Each has its own load balancer and DNS name |
@@ -334,20 +422,47 @@ Delete every cluster in the UI and wait for each to finish. Then, before tearing
 make uninstall CLOUD=aws
 ```
 
-It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the API callers' private load balancer if there is one, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted.
+It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the API callers' private load balancer if there is one, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted. If the VPC was OMB's, OMB can be torn down afterwards, not before.
+
+The same thing by hand, in order. `REGION` is the install's region (`terraform -chdir=terraform/aws/install output -raw region`).
+
+1. **Delete every cluster in the UI**, and wait for each delete to finish.
+2. **Confirm nothing of theirs is left.** Each of these should print nothing. A cluster's group is `cm-<name>-<zone>`; its reservation is tagged `cm-<name>-<zone>-brokers`.
+
+   ```sh
+   aws autoscaling describe-auto-scaling-groups --region "$REGION" --output text \
+     --query "AutoScalingGroups[?starts_with(AutoScalingGroupName, 'cm-')].AutoScalingGroupName"
+   aws ec2 describe-capacity-reservations --region "$REGION" --output text \
+     --filters Name=state,Values=active,pending 'Name=tag:Name,Values=cm-*-brokers' \
+     --query 'CapacityReservations[].CapacityReservationId'
+   ```
+
+   A reservation bills until it is cancelled. One left by a cluster whose delete failed can be cancelled with `aws ec2 cancel-capacity-reservation --capacity-reservation-id <id>` once its group is gone.
+3. **Remove the API callers' private load balancer**, if any callers were added: delete them on the Settings page first, and wait until it shows no address.
+4. **Remove the platform and control plane:** `terraform -chdir=terraform/aws/platform destroy`.
+5. **Wait for the load balancers to go.** Kubernetes made the UI's, Grafana's and each Console's; they take a minute or two after the platform. Until they have, the subnets cannot be deleted:
+
+   ```sh
+   aws resourcegroupstaggingapi get-resources --region "$REGION" --resource-type-filters elasticloadbalancing \
+     --tag-filters Key=kubernetes.io/cluster/cm-host --query 'ResourceTagMappingList[].ResourceARN' --output text
+   ```
+
+6. **Empty the state bucket**, old versions included. The bucket is versioned, so `aws s3 rm` alone leaves it undeletable; `scripts/uninstall-aws.sh` shows the loop over `list-object-versions` and `delete-objects`, or empty it in the S3 console. Do this only after step 2 is clean.
+7. **Remove the host cluster and network pieces:** `terraform -chdir=terraform/aws/install destroy`. It cleans up the network interfaces EKS leaves behind. A VPC this install created is deleted; an existing VPC keeps everything it had.
+8. If the VPC was OMB's, OMB can now be torn down.
 
 ## Upgrade notes
 
-- **Past 0.1.9: delete every cluster before upgrading.** A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
+- **Past 0.1.9: delete every cluster before upgrading**, on either cloud. A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
 
 ## Limits of this version
 
-- GCP only; `n2d-standard` machines only; local NVMe only (375 GB disks, striped into one XFS volume per broker).
+- GCP or AWS, one per install. On GCP `n2d-standard` machines only; on AWS the families on the Machine families page. Local NVMe only, striped into one XFS volume per broker.
 - One zone per cluster. Brokers of one cluster cannot be spread over zones yet.
 - Plaintext Kafka with no authentication, and no login on the UI.
 - Apart from its broker count, a running cluster cannot be changed.
 - A broker to remove cannot be chosen: it is always the highest-numbered.
-- One install per project and region; every cluster uses the install's credentials.
+- One install per project (or account) and region; every cluster uses the install's credentials.
 
 ## Not yet verified on a real cluster
 
@@ -368,6 +483,8 @@ The first real install is where these are settled; correct this list as they are
 - **The load balancers for the UI and Grafana.** Built from the OMB rig's pattern and checked only by rendering; not yet applied to a real install.
 - **Adding and removing brokers.** Nothing here has run on a real cluster. What was checked without one: that the pinned Google provider resizes a reservation and a node pool in place (a plan against a made-up state, in `terraform/cluster/tests/validation.sh`); the admin API paths and the `rpk cluster partitions unsafe-recover` flags, against Redpanda's reference for 26.3; and `gcloud`'s description of deleting a named instance from an instance group. What is not: that the control plane pod can reach a broker's admin port (9644) on its pod address; that draining completes at replication factor 1; that a stopped broker is removed by decommission plus `unsafe-recover`; that the leftover volume claim is named `<something>-redpanda-<n>`; that `roles/compute.instanceAdmin.v1` allows `instanceGroupManagers.deleteInstances`; and that the node pool and Terraform agree afterwards. A failure in any of these shows as a failed step with the API's message, and the cluster keeps running.
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
+- **Zones as a list (since 0.1.9).** Every cluster module now makes its reservation, and on AWS its launch template and Auto Scaling group, once per zone. Checked by offline plans and a mocked AWS provider; not yet applied. On the first bring-up: on GCP, that the one-zone pool consumes its reservation (its in-use count reaches the broker count); on AWS, that the reservation and group are named `cm-<name>-<zone>-brokers` and `cm-<name>-<zone>` and instances land in the reservation.
+- **Rack awareness.** Checked only by rendering the 26.3.1 chart. Not yet seen: that each broker reports its node's zone as its rack (`rpk redpanda admin brokers list`, or `rpk cluster info`), and that deleting a cluster also removes the ClusterRole and binding the chart makes for it, `redpanda-cm-<name>-rack-awareness` (`kubectl get clusterrole,clusterrolebinding | grep cm-<name>`). They are the only things a cluster has outside its namespace.
 
 ## End-to-end checklist
 
@@ -386,7 +503,12 @@ For the owner; nothing here is run by the tests.
 make test         # backend tests, chart-render check, Terraform checks, UI tests, install checks
 ```
 
-- `backend/`: FastAPI. `engine.py` runs operations as recorded, repeatable steps; `operations.py` says what bring up, bring down and delete do; `terraform_runner.py` and `kube.py` are the only code that touches Terraform and Kubernetes, and `fakes.py` stands in for both.
+`make test` needs everything [Try it without a cloud](#try-it-without-a-cloud) needs, plus Terraform 1.7 and Helm with the `redpanda` chart repository added. It touches no cloud.
+
+- `backend/`: FastAPI. `engine.py` runs operations as recorded, repeatable steps; `operations.py` says what bring up, bring down, delete and adding and removing brokers do; `terraform_runner.py` and `kube.py` are the only code that touches Terraform and Kubernetes, and `fakes.py` stands in for both. `render.py` builds each cluster's Redpanda resource from `templates/redpanda.yaml` and owns the fields an override cannot change.
+- `backend/clouds/`: everything that differs by cloud (`gcp.py`, `aws.py`, behind `base.py`): machine types, the cluster module's variables, state backend, stockout words, adopting what a cut-off run left, deleting one machine. Nothing else in the backend names a cloud.
 - `frontend/`: React (Vite). The stylesheet and layout are copied from the OMB UI.
-- `terraform/cluster/`: the per-cluster module the control plane runs. `terraform/install/` and `terraform/platform/`: the one-time install.
+- `terraform/cluster/` and `terraform/aws/cluster/`: the per-cluster module the control plane runs, per cloud. Their offline checks are `tests/validation.sh` in each; the AWS one runs `terraform test` against a mocked provider.
+- `terraform/install/`, `terraform/platform/` and their `terraform/aws/` twins: the one-time install. The GCP trees stay at the top level so a live install's local state is not moved.
+- `charts/cluster-manager/`: the control plane's Helm chart. `scripts/`: install, uninstall and their tests.
 - The local SSD table is in `backend/shapes.py` and `terraform/cluster/main.tf`; change both together.

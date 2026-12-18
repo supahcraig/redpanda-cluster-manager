@@ -12,7 +12,7 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 
 - [What it does](#what-it-does)
 - [How it fits together](#how-it-fits-together)
-- [How it works with OMB](#how-it-works-with-omb)
+- [Using it with OMB](#using-it-with-omb)
 - [Try it without a cloud](#try-it-without-a-cloud)
 - [Bring it up](#bring-it-up)
 - [Use it](#use-it)
@@ -58,33 +58,22 @@ Who connects to what, once a cluster is up:
 
 <p align="center"><img src="docs/images/connections.svg" alt="Kafka clients reach brokers at node IP and the cluster NodePort; Prometheus scrapes pod IP port 9644; you reach the control plane through a load balancer or port-forward; another tool through a private load balancer; the control plane uses the admin API and rpk." width="100%"></p>
 
-## How it works with OMB
+## Using it with OMB
 
-This builds clusters; the OMB rig (`omb-k8s`) benchmarks them. The two know nothing about each other. You copy two values from a cluster's page into OMB.
+The cluster manager builds clusters; an OMB rig (`omb-k8s`) can benchmark them. OMB is optional, and its own README explains how a benchmark is run. What matters on this side:
 
-OMB is optional. Without it, install with `create_vpc = true` and connect from wherever you like.
-
-To benchmark with OMB:
-
-1. **Bring OMB up first.** Its VPC must exist before this is installed, because the install puts its subnet in that VPC. Moving an install to another VPC means reinstalling.
-2. **Install into the OMB VPC.** Set `vpc_id` to the OMB VPC, and put the OMB node and pod ranges in both `reserved_cidrs` (so the new ranges avoid them) and `default_client_cidrs` (so they are allowed to connect).
-3. **Check each cluster's client ranges.** They are pre-filled from `default_client_cidrs`. Sharing a VPC is not enough: GCP blocks traffic between the two clusters' nodes until a firewall rule allows it, and the rule is made from the client ranges. With none, nothing outside the host cluster can connect.
-4. **Copy from the cluster's page, under Connection:**
-   - **Seed brokers** go in the OMB settings and driver file. TLS off, SASL off.
-   - **Metrics scrape targets** go in the OMB Prometheus settings. They are broker pod IPs and change each time a cluster is brought up.
-5. **Optional: let OMB read the cluster list itself**, so the values in step 4 do not have to be copied by hand. See "Letting another tool call the API" below.
-6. **Put the OMB workers in the cluster's zone** to avoid cross-zone traffic charges. The zone is shown beside the cluster's name and on each broker.
-7. **Tear this down before OMB.** While this install's subnet, router and NAT are in the OMB VPC, OMB cannot delete that VPC.
-
-There are two Grafanas: OMB's, and this install's (which holds the broker metrics, labelled by namespace `cm-<name>`).
+- **Same VPC: OMB first.** To share OMB's VPC, the VPC must exist before this is installed: set `vpc_id` on GCP, or `VPC=` on AWS. Put OMB's node and pod ranges in `reserved_cidrs` and `default_client_cidrs` (on AWS the setup does the equivalent). Moving an install to another VPC means reinstalling.
+- **Client ranges decide who connects.** Each cluster's client ranges are pre-filled from `default_client_cidrs`, and they are what its firewall rule or security group admits. Sharing a VPC is not enough on its own.
+- **What OMB needs is on the cluster's page**, under Connection: the seed brokers (plaintext, no SASL) and the metrics scrape targets (broker pod IPs, which change at each bring-up). Or let OMB read them itself, as an API caller (below).
+- **Remove this install before OMB.** OMB cannot delete its VPC while this install's subnets and NAT are in it.
 
 ### Letting another tool call the API
 
-The API is normally reachable only through the UI's public load balancer, which admits your own address. A tool running inside the network (OMB's backend, for one) cannot use that. To let it in, open **Settings** and go to **API callers**:
+The API is normally reachable only through the UI's public load balancer, which admits your own address. A tool running inside the network, such as OMB, cannot use that. To let it in, open **Settings** and go to **API callers**:
 
 1. **Check both tools are on the same network.** "This install's network" shows the cloud, region and VPC ID (and the project, on GCP), each with a copy button. Compare them with what the other tool shows.
-2. **Add a caller**: a name and the private range the other tool calls from. For OMB, the ranges to enter are shown in OMB under Settings, "This install's network". The install's default client ranges are offered as one-click suggestions. On GCP those are usually OMB's node and pod ranges; on AWS the setup writes the whole VPC range there, which is wider than OMB needs, so prefer OMB's own subnet ranges.
-3. **Copy the private address** once it appears (a minute or two after the first caller is added) and paste it into the other tool. For OMB: Settings, Cluster manager address.
+2. **Add a caller**: a name and the private range the other tool calls from. The install's default client ranges are offered as one-click suggestions. On AWS those are the whole VPC range, which is usually wider than a caller needs, so prefer the caller's own subnet ranges.
+3. **Copy the private address** once it appears (a minute or two after the first caller is added) and paste it into the other tool.
 
 What this does: while there is at least one caller, the app keeps one internal load balancer in front of its own API, admitting exactly the callers' ranges. With no callers it does not exist. The public address, its allowlist and each cluster's Console are not changed.
 
@@ -174,7 +163,7 @@ It checks the version is published and applies the platform step with it. A vers
 
 There are two ways. Neither adds a login: the UI has none.
 
-**A URL you can hand to someone (as the OMB rig does).** The UI and Grafana each get a load balancer with a reserved address, reachable only from the addresses you allow. In `terraform/platform/terraform.tfvars`, set:
+**A URL you can hand to someone.** The UI and Grafana each get a load balancer with a reserved address, reachable only from the addresses you allow. In `terraform/platform/terraform.tfvars`, set:
 
 ```hcl
 ui_allow_my_ip   = true                # the address you run the apply from

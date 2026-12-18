@@ -157,6 +157,13 @@ make deploy
 
 It checks the version is published and applies the platform step with it. A version that is already published is never replaced, so merging without changing `VERSION` publishes nothing new to install.
 
+**Which version is running** is at the foot of the UI's left-hand menu, and in `GET /api/meta` under `build`. Hover over it for the full commit and when it was built. It reads:
+
+- `v0.1.10 · 689fbf7`: the release 0.1.10, built from commit `689fbf7`.
+- `v0.1.10+689fbf7`: commit `689fbf7`, pushed to `main` after 0.1.10 was released. Only an image tagged with that commit ID has it.
+- `v0.1.10+689fbf7.local` (`.dirty` with uncommitted changes): an image you built yourself with `make image` or `make deploy`.
+- `dev build`: anything else, such as `make local` or a plain `docker build`.
+
 **To try a change before merging it**, build it yourself. Set `image_repository` in the platform's `terraform.tfvars` to a registry the cluster's nodes can pull from (Artifact Registry in the same project, or ECR in the same account), and `make deploy` builds the image with Docker, pushes it there and applies. `make image` and `make push` do the build and the push alone. Remove the setting to go back to the published image.
 
 ### 4. Open the UI
@@ -370,6 +377,7 @@ The same thing by hand, in order. `REGION` is the install's region (`terraform -
 
 ## Upgrade notes
 
+- **0.1.10 and later show their own version** at the foot of the UI's menu. 0.1.9 and earlier show none.
 - **Past 0.1.9: delete every cluster before upgrading**, on either cloud. A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
 
 ## Limits of this version

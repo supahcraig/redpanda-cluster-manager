@@ -108,6 +108,17 @@ body {
   margin: 10px 0 4px;
 }
 
+/* The control plane's version, at the foot of the nav. */
+.nav-version {
+  margin-top: auto;
+  padding: 12px 16px 16px;
+  font-size: 11px;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  color: rgba(255,255,255,0.4);
+  cursor: default;
+  user-select: all;
+}
+
 .nav-section-label {
   font-size: 10px;
   font-weight: 700;

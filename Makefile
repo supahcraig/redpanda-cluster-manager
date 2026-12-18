@@ -46,8 +46,15 @@ check-image:
 	@test -n "$(IMAGE_REPOSITORY)" || { echo "no image repository: set image_repository in $(PLATFORM_TFVARS) (see terraform.tfvars.example), or pass IMAGE_REPOSITORY=<registry>/cluster-manager" >&2; exit 1; }
 	@test -n "$(VERSION)" -a "$(VERSION)" != latest || { echo "VERSION must be an exact version, not empty and not latest" >&2; exit 1; }
 
+# A build of your own says so in the UI: the version, the commit and "local" (and "dirty" with uncommitted changes).
+BUILD_COMMIT  = $(shell git rev-parse HEAD 2>/dev/null)
+BUILD_DIRTY   = $(if $(shell git status --porcelain --untracked-files=no 2>/dev/null),.dirty)
+BUILD_VERSION = $(VERSION)+$(shell git rev-parse --short=7 HEAD 2>/dev/null).local$(BUILD_DIRTY)
+
 image: check-image
-	docker build --platform linux/amd64 -t $(IMAGE) .
+	docker build --platform linux/amd64 -t $(IMAGE) \
+	  --build-arg CM_BUILD_VERSION=$(BUILD_VERSION) --build-arg CM_BUILD_COMMIT=$(BUILD_COMMIT) \
+	  --build-arg CM_BUILD_TIME=$(shell date -u +%Y-%m-%dT%H:%M:%SZ) .
 
 # An ECR repository needs a fresh docker login each time; the registry and region are read from its name.
 # Both are read when the push runs, not when make starts: on a first install the settings file that names

@@ -39,10 +39,15 @@ jobs:
           tags="$IMAGE:${{ github.sha }}"
           if docker buildx imagetools inspect "$IMAGE:$version" >/dev/null 2>&1; then
             echo "::warning::$version is already published and is not replaced. Change the VERSION file to publish this commit as a release."
+            # Not the release itself: the image says which commit it is, after that version.
+            label="$version+$(echo "${{ github.sha }}" | cut -c1-7)"
           else
             tags="$tags,$IMAGE:$version"
+            label="$version"
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          echo "built=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -51,5 +56,10 @@ jobs:
           platforms: linux/amd64 # the host cluster's system nodes, on both clouds
           push: true
           tags: ${{ steps.tags.outputs.tags }}
+          # The version, commit and build time the UI shows (Dockerfile, last stage).
+          build-args: |
+            CM_BUILD_VERSION=${{ steps.tags.outputs.label }}
+            CM_BUILD_COMMIT=${{ github.sha }}
+            CM_BUILD_TIME=${{ steps.tags.outputs.built }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

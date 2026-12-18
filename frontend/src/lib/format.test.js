@@ -1,4 +1,4 @@
-import { capacity, parseUtc, since, stateBadge, stateLabel, zoneLabel, actionsFor } from './format.js'
+import { buildLabel, capacity, parseUtc, since, stateBadge, stateLabel, zoneLabel, actionsFor } from './format.js'
 
 test('capacity names the disks and the total', () => {
   expect(capacity(4)).toBe('4 x 375 GB (1,500 GB)')
@@ -41,4 +41,15 @@ test('the actions offered depend on the state', () => {
   expect(actionsFor('running')).toEqual(['down', 'delete'])
   expect(actionsFor('failed')).toEqual(['retry', 'down', 'delete'])
   expect(actionsFor('building')).toEqual([])
+})
+
+test('buildLabel names a release, a commit after one, and a dev build', () => {
+  const commit = '689fbf7e17f2a93ff2afbaebb580129be7e43bb2'
+  expect(buildLabel({ version: '0.1.10', commit, built: '2026-12-18T23:10:00Z' })).toEqual({
+    label: 'v0.1.10 · 689fbf7', title: `Control plane 0.1.10\ncommit ${commit}\nbuilt 2026-12-18T23:10:00Z` })
+  expect(buildLabel({ version: '0.1.10+689fbf7', commit }).label).toBe('v0.1.10+689fbf7')
+  expect(buildLabel({ version: '0.1.10+689fbf7.local.dirty', commit }).label).toBe('v0.1.10+689fbf7.local.dirty')
+  expect(buildLabel({ version: 'dev', commit: '', built: '' })).toEqual({ label: 'dev build', title: 'Control plane dev' })
+  expect(buildLabel(undefined)).toBeNull()
+  expect(buildLabel({})).toBeNull()
 })

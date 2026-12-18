@@ -46,4 +46,15 @@ ENV TF_CLI_CONFIG_FILE=/etc/terraformrc \
     PORT=8000
 USER 1000
 EXPOSE 8000
+# What this image is, for the UI and GET /api/meta. Last, so a new commit rebuilds only this layer.
+# Set by the publish workflow and `make image`; a plain `docker build` says "dev".
+ARG CM_BUILD_VERSION=dev
+ARG CM_BUILD_COMMIT=
+ARG CM_BUILD_TIME=
+LABEL org.opencontainers.image.version="${CM_BUILD_VERSION}" \
+      org.opencontainers.image.revision="${CM_BUILD_COMMIT}" \
+      org.opencontainers.image.created="${CM_BUILD_TIME}"
+ENV CM_BUILD_VERSION="${CM_BUILD_VERSION}" \
+    CM_BUILD_COMMIT="${CM_BUILD_COMMIT}" \
+    CM_BUILD_TIME="${CM_BUILD_TIME}"
 CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]

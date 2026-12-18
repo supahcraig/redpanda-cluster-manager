@@ -22,4 +22,7 @@ async def meta():
         "host_cluster": s.host_cluster,
         "redpanda_versions": s.version_list,
         "default_client_cidrs": s.default_client_cidr_list,
+        # The control plane's own version: a release ("0.1.10"), a commit after one ("0.1.10+689fbf7"),
+        # a build of your own ("...local"), or "dev" for one made outside those.
+        "build": {"version": s.build_version, "commit": s.build_commit, "built": s.build_time},
     }

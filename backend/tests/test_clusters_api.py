@@ -84,6 +84,15 @@ async def test_put_refused_unless_defined(client):
     assert r.status_code == 409 and "running" in r.json()["detail"]
 
 
+async def test_meta_says_which_build_is_running(client, monkeypatch):
+    assert (await client.get("/api/meta")).json()["build"] == {"version": "dev", "commit": "", "built": ""}
+    monkeypatch.setenv("CM_BUILD_VERSION", "0.1.10")
+    monkeypatch.setenv("CM_BUILD_COMMIT", "689fbf7e17f2a93ff2afbaebb580129be7e43bb2")
+    monkeypatch.setenv("CM_BUILD_TIME", "2026-12-18T23:10:00Z")
+    assert (await client.get("/api/meta")).json()["build"] == {
+        "version": "0.1.10", "commit": "689fbf7e17f2a93ff2afbaebb580129be7e43bb2", "built": "2026-12-18T23:10:00Z"}
+
+
 async def test_meta_lists_allowed_disks_per_size(client):
     m = (await client.get("/api/meta")).json()
     assert m["allowed_disks"]["16"] == [1, 2, 4, 8, 16, 24] and m["allowed_disks"]["32"] == [2, 4, 8, 16, 24]

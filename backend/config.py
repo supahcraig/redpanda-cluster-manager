@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     shutdown_grace_s: float = 840   # under the chart's terminationGracePeriodSeconds (900)
     drain_stall_s: float = 900      # a broker being drained that moves nothing for this long is reported as stuck
     poll_s: float = 5
+    # What this image is: set in the image by its build (Dockerfile), never by the chart.
+    build_version: str = "dev"
+    build_commit: str = ""
+    build_time: str = ""
 
     @property
     def zone_list(self):

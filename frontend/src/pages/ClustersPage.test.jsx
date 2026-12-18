@@ -33,6 +33,22 @@ test('the region is in the header on every page', async () => {
   expect(screen.getByTestId('region')).toHaveTextContent('proj-1')
 })
 
+test("the control plane's version is at the foot of the nav on every page", async () => {
+  api.listClusters.mockResolvedValue([])
+  api.getMeta.mockResolvedValue({ ...META, build: { version: '0.1.10', commit: '689fbf7e17f2a93ff2afbaebb580129be7e43bb2', built: '2026-12-18T23:10:00Z' } })
+  show()
+  const version = await screen.findByTestId('version')
+  expect(version).toHaveTextContent('v0.1.10 · 689fbf7')
+  expect(version).toHaveAttribute('title', expect.stringContaining('commit 689fbf7e17f2a93ff2afbaebb580129be7e43bb2'))
+})
+
+test('no version is shown before the install says what it is', async () => {
+  api.listClusters.mockResolvedValue([])
+  show()
+  await screen.findByTestId('region')
+  expect(screen.queryByTestId('version')).toBeNull()
+})
+
 test('an empty list offers a new cluster', async () => {
   api.listClusters.mockResolvedValue([])
   show()

@@ -73,3 +73,15 @@ export function awsBroker(s) {
 
 // The size a new cluster starts on: 16 vCPUs if the family has one, as the GCP form does.
 export const startingSize = (family) => (family?.sizes.find(s => s.vcpus === 16) || family?.sizes[0])?.type || ''
+
+// The control plane's own build, for the foot of the nav: a release reads "v0.1.10 · 689fbf7", a commit after
+// one "v0.1.10+689fbf7" (the commit is already in it), and a build made outside the workflow or make "dev build".
+export function buildLabel(build) {
+  if (!build || !build.version) return null
+  const short = (build.commit || '').slice(0, 7)
+  const label = build.version === 'dev' ? 'dev build'
+    : `v${build.version}${short && !build.version.includes('+') ? ` · ${short}` : ''}`
+  const title = [`Control plane ${build.version}`, build.commit && `commit ${build.commit}`,
+    build.built && `built ${build.built}`].filter(Boolean).join('\n')
+  return { label, title }
+}

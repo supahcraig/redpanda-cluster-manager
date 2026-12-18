@@ -1,8 +1,10 @@
 import { NavLink } from 'react-router-dom'
 import { useMeta } from '../context/MetaContext.jsx'
+import { buildLabel } from '../lib/format.js'
 
 export default function Layout({ children }) {
   const meta = useMeta()
+  const build = buildLabel(meta?.build)
 
   return (
     <div className="app-shell">
@@ -33,6 +35,10 @@ export default function Layout({ children }) {
             Settings
           </NavLink>
         </div>
+
+        {build && (
+          <div className="nav-version" data-testid="version" title={build.title}>{build.label}</div>
+        )}
       </nav>
 
       <div className="app-right">

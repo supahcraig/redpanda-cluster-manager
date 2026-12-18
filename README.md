@@ -48,87 +48,15 @@ What every cluster shares: the Kubernetes version, the operator version, the sto
 
 What an install is, and what each Redpanda cluster adds to it. The laptop runs two Terraform steps once; after that, the control plane runs one small Terraform module per cluster from inside the host cluster.
 
-```mermaid
-flowchart TB
-  subgraph laptop["Your laptop: once per install"]
-    install["install step<br/>terraform/install or terraform/aws/install"]
-    platform["platform step<br/>make deploy"]
-  end
-
-  subgraph region["One project or account, one region"]
-    bucket[("State bucket<br/>GCS or S3")]
-    subgraph vpc["VPC: its own, or the OMB rig's"]
-      subgraph host["Host cluster cm-host: GKE or EKS"]
-        subgraph system["System nodes"]
-          cp["Control plane<br/>UI + API + SQLite"]
-          op["Redpanda Operator"]
-          shared["cert-manager · csi-driver-lvm<br/>Prometheus + Grafana"]
-        end
-        subgraph a["Redpanda cluster A"]
-          anodes["Broker machines, one broker each<br/>GCP: node pool · AWS: Auto Scaling group per zone<br/>labelled and tainted for A"]
-          ans["namespace cm-A<br/>Redpanda resource · Console"]
-        end
-        subgraph b["Redpanda cluster B"]
-          bnodes["Broker machines"]
-          bns["namespace cm-B"]
-        end
-      end
-      omb["OMB workers, optional"]
-    end
-    resv["Capacity reservations<br/>one per cluster per zone"]
-  end
-
-  install -- "network, host cluster, bucket, roles" --> host
-  platform -- "Helm releases" --> system
-  cp -- "terraform apply, per cluster" --> resv
-  cp -- "per-cluster state" --> bucket
-  resv -. "consumed by" .-> anodes
-  cp -- "Redpanda resource" --> ans
-  op -- "brokers" --> anodes
-  omb -- "Kafka: node IP + the cluster's NodePort" --> anodes
-```
+<p align="center"><img src="docs/images/architecture.svg" alt="An install: the laptop runs the install and platform steps once; the host cluster runs the control plane, the Redpanda Operator and shared services; each Redpanda cluster adds its own broker machines, namespace, a capacity reservation per zone and a state object." width="100%"></p>
 
 What **Bring up** does, step by step. Capacity is asked for first, so a zone that has none refuses within seconds and nothing else is made.
 
-```mermaid
-sequenceDiagram
-  actor You
-  participant CP as Control plane
-  participant TF as Terraform: cluster module
-  participant Cloud as GCP or AWS
-  participant K8s as Host cluster
-  participant Op as Redpanda Operator
-
-  You->>CP: Bring up
-  loop each zone to try: one for a named zone, the install's zones in turn for "any zone"
-    CP->>TF: apply with zones = [zone]
-    TF->>Cloud: capacity reservation
-    alt no capacity
-      Cloud-->>TF: refused in seconds
-      TF-->>CP: stockout, nothing made: try the next zone
-    else reserved
-      TF->>Cloud: broker machines and the client firewall rule or security group
-    end
-  end
-  CP->>K8s: wait until every broker node is Ready
-  CP->>K8s: namespace cm-name, then the Redpanda resource
-  K8s->>Op: resource changed
-  Op->>K8s: one broker pod per node
-  Note over K8s: each broker sets its rack to its node's zone label
-  CP->>K8s: wait until every broker is ready, then start Console
-```
+<p align="center"><img src="docs/images/bring-up.svg" alt="Bring up in six steps: reserve capacity, create machines, wait for nodes, apply the Redpanda resource, brokers start and set their rack to their zone, start Console. A zone with no capacity refuses in seconds and any zone tries the next." width="100%"></p>
 
 Who connects to what, once a cluster is up:
 
-```mermaid
-flowchart LR
-  you["You"] -- "UI: load balancer for your address, or port-forward" --> cp["Control plane"]
-  tool["Another tool in the network,<br/>for example OMB"] -- "API: private load balancer,<br/>only if an API caller is added" --> cp
-  clients["Kafka clients in the client ranges"] -- "node IP : NodePort" --> brokers["Brokers"]
-  prom["Prometheus: this install's or OMB's"] -- "pod IP : 9644" --> brokers
-  cp -- "admin API, rpk" --> brokers
-  console["Console: one per cluster"] --> brokers
-```
+<p align="center"><img src="docs/images/connections.svg" alt="Kafka clients reach brokers at node IP and the cluster NodePort; Prometheus scrapes pod IP port 9644; you reach the control plane through a load balancer or port-forward; another tool through a private load balancer; the control plane uses the admin API and rpk." width="100%"></p>
 
 ## How it works with OMB
 

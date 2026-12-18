@@ -10,6 +10,7 @@ FIREWALL = "google_compute_firewall.clients[0]"
 
 
 class Gcp(Cloud):
+    internal_lb_annotations = {"networking.gke.io/load-balancer-type": "Internal"}   # an internal passthrough Network Load Balancer
     name = "gcp"
     zone_re = re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$")
     stockout_markers = ("ZONE_RESOURCE_POOL_EXHAUSTED", "GCE_STOCKOUT", "does not have enough resources")

@@ -1,3 +1,4 @@
+import ApiCallers from '../components/ApiCallers.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
 
 // Fixed at install. Shown so it is clear what this install manages.
@@ -27,6 +28,7 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+      <ApiCallers meta={meta} />
     </div>
   )
 }

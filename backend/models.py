@@ -59,6 +59,14 @@ class MachineFamily(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 
+class ApiCaller(Base):
+    """A private range allowed to call this API through the internal load balancer the app keeps."""
+    __tablename__ = "api_callers"
+    name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    cidr: Mapped[str] = mapped_column(String(18), unique=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
 class Flag(Base):
     """Things the app has done once and must not do again."""
     __tablename__ = "flags"

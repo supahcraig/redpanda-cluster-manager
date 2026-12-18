@@ -46,6 +46,13 @@ if [ -n "$left$held" ]; then
   exit 1
 fi
 
+# The app makes this one itself at run time, so removing the platform does not take it away.
+ca="$(mktemp)"; trap 'rm -f "$ca"' EXIT
+out cluster_ca | base64 --decode > "$ca"
+CM_KUBE_URL="$(out cluster_endpoint)" CM_KUBE_CA="$ca" CM_NAMESPACE="$(out control_plane_namespace)" \
+  CM_KUBE_TOKEN="$(aws eks get-token --cluster-name "$cluster" --region "$region" --query status.token --output text)" \
+  scripts/remove-api-service.sh
+
 echo "Removing the platform and control plane..."
 terraform -chdir=terraform/aws/platform destroy
 

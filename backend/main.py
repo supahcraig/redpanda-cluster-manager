@@ -9,6 +9,7 @@ import database
 from config import get_settings
 from operations import build_engine
 import families
+from routers import callers as callers_router
 from routers import clusters, meta
 from routers import families as families_router
 
@@ -52,14 +53,27 @@ async def ensure_consoles(engine):
             logger.exception("could not start the Console of %s", name)
 
 
+async def ensure_api_service(engine):
+    """Bring the internal load balancer for API callers in line with the stored list: recreated if it was deleted,
+    corrected if it was changed, removed if a failed remove left it behind."""
+    import callers
+    try:
+        async with database.SessionLocal() as db:
+            await callers.sync(engine.kube, db)
+    except Exception:
+        logger.exception("could not bring the API callers' load balancer in line")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await database.init_db()
     await families.seed()
     await app.state.engine.recover()
     consoles = asyncio.create_task(ensure_consoles(app.state.engine))
+    api_service = asyncio.create_task(ensure_api_service(app.state.engine))
     yield
     consoles.cancel()
+    api_service.cancel()
     # Stopping: let any running Terraform finish what it is doing, so no lock or half-made resource is left.
     shutdown = getattr(app.state.engine.terraform, "shutdown", None)
     if shutdown is not None:
@@ -72,6 +86,7 @@ def create_app():
     app.include_router(clusters.router, prefix="/api", tags=["clusters"])
     app.include_router(meta.router, prefix="/api", tags=["meta"])
     app.include_router(families_router.router, prefix="/api", tags=["families"])
+    app.include_router(callers_router.router, prefix="/api", tags=["callers"])
     if os.path.isdir(STATIC_DIR):
         mount_frontend(app)
     return app

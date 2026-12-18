@@ -141,6 +141,15 @@ def check_namespace(ns):
         raise RuntimeError(f"namespace {meta['name']} is still being deleted; retry in a minute")
 
 
+def own_namespace(mount="/var/run/secrets/kubernetes.io/serviceaccount/namespace"):
+    """The namespace this app runs in: the pod's own, or the chart's default where there is no pod (local runs, tests)."""
+    try:
+        with open(mount) as f:
+            return f.read().strip() or "cluster-manager"
+    except OSError:
+        return "cluster-manager"
+
+
 async def _sync(func, *args, **kwargs):
     return await asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
 
@@ -304,6 +313,28 @@ class Kube:
         found = await self._ignore_missing(self.custom.get_namespaced_custom_object, namespace=ns, name=CONSOLE_NAME, **CONSOLE_CRD)
         service = await self._ignore_missing(self.core.read_namespaced_service, CONSOLE_PUBLIC_SERVICE, ns)
         return {"exists": found is not None, "address": ingress_address(service)}
+
+    async def apply_api_service(self, ns, service):
+        """Create or update the internal load balancer in front of this app's API, or remove it (service is None).
+        A Service of that name this app did not make is never touched."""
+        from render import API_SERVICE, MANAGED_BY
+        current = await self._ignore_missing(self.core.read_namespaced_service, API_SERVICE, ns)
+        if current is not None and not all((current.metadata.labels or {}).get(k) == v for k, v in MANAGED_BY.items()):
+            raise NotOurs(f"service {ns}/{API_SERVICE} already exists and was not created by the cluster manager; it is left alone")
+        if service is None:
+            if current is not None:
+                await self._ignore_missing(self.core.delete_namespaced_service, API_SERVICE, ns)
+        elif current is None:
+            await _sync(self.core.create_namespaced_service, ns, service)
+        else:
+            await _sync(self.core.patch_namespaced_service, API_SERVICE, ns, service)
+
+    async def api_service(self, ns):
+        """The internal load balancer as it is now: whether it exists, its address once assigned, and the ranges it admits."""
+        from render import API_SERVICE
+        service = await self._ignore_missing(self.core.read_namespaced_service, API_SERVICE, ns)
+        ranges = list(service.spec.load_balancer_source_ranges or []) if service is not None else []
+        return {"exists": service is not None, "address": ingress_address(service), "ranges": ranges}
 
     async def rpk(self, ns, pod, args, timeout_s):
         """Run `rpk <args>` in a broker pod, where rpk is already set up for the cluster. Returns (exit code, output)."""

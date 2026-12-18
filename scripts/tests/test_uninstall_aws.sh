@@ -17,6 +17,9 @@ case "$*" in
   *"output -raw cluster_name"*) [ -n "${NO_INSTALL:-}${PARTIAL:-}" ] && exit 1; printf cm-host;;
   *"aws/install state list"*)   [ -n "${PARTIAL:-}${NO_OUTPUTS:-}" ] && printf '%s\n' aws_iam_role.cluster aws_subnet.private aws_s3_bucket.state; exit 0;;
   *"output -raw region"*)       printf us-east-2;;
+  *"output -raw cluster_endpoint"*) printf https://ABC.gr7.us-east-2.eks.amazonaws.com;;
+  *"output -raw cluster_ca"*)   printf Y2E=;;
+  *"output -raw control_plane_namespace"*) printf cluster-manager;;
   *"output -raw state_bucket"*) printf cm-host-state-1-us-east-2;;
   *"aws/platform destroy"*)     exit "${PLATFORM_RC:-0}";;
 esac
@@ -25,6 +28,7 @@ cat > "$WORK/bin/aws" <<'STUB'
 #!/usr/bin/env bash
 echo "aws $*" >> "$CALLS"
 case "$*" in
+  *"eks get-token"*) printf sekret;;
   *"describe-auto-scaling-groups"*) [ -n "${GROUPS_FAIL:-}" ] && exit 1; printf '%s\n' ${GROUPS_LEFT:-};;
   *"describe-capacity-reservations"*) printf '%s\n' ${RESERVATIONS:-};;
   *"get-resources"*) printf '%s\n' ${BALANCERS:-};;
@@ -34,9 +38,23 @@ case "$*" in
     else printf '{"Objects":null}'; fi;;
 esac
 STUB
+cat > "$WORK/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# Stands in for the Kubernetes API. The token arrives on stdin (never as an argument), so it is read and kept apart.
+cat > "$CALLS.stdin"
+echo "curl $*" >> "$CALLS"
+case "${API_SERVICE:-absent}:$*" in
+  unreachable:*) printf 000; exit 7;;
+  forbidden:*)   printf 403;;
+  absent:*)      printf 404;;
+  *"-X DELETE"*) printf 200;;
+  stuck:*)       printf 200;;
+  present:*)     if [ -e "$CALLS.asked" ]; then printf 404; else touch "$CALLS.asked"; printf 200; fi;;   # gone on the second look
+esac
+STUB
 chmod +x "$WORK/bin/"*
 
-run() { : > "$WORK/calls"; rm -f "$WORK/calls.listed"; out="$(env "$@" CALLS="$WORK/calls" PATH="$WORK/bin:$PATH" "$ROOT/scripts/uninstall-aws.sh" 2>&1)"; rc=$?; calls="$(cat "$WORK/calls")"; }
+run() { : > "$WORK/calls"; rm -f "$WORK/calls.asked" "$WORK/calls.stdin"; rm -f "$WORK/calls.listed"; out="$(env "$@" CALLS="$WORK/calls" PATH="$WORK/bin:$PATH" "$ROOT/scripts/uninstall-aws.sh" 2>&1)"; rc=$?; calls="$(cat "$WORK/calls")"; }
 called() { case "$calls" in *"$2"*) ok "$1";; *) bad "$1 (no call \"$2\"): $out";; esac; }
 uncalled() { case "$calls" in *"$2"*) bad "$1 (called \"$2\")";; *) ok "$1";; esac; }
 says() { case "$out" in *"$2"*) ok "$1";; *) bad "$1 (wanted \"$2\"): $out";; esac; }
@@ -104,6 +122,42 @@ says "nothing installed: says so" "nothing"
 uncalled "nothing installed: destroys nothing" "destroy"
 
 out="$(cd "$ROOT" && make -n uninstall CLOUD=aws 2>&1)"; says "make uninstall CLOUD=aws runs the AWS script" "scripts/uninstall-aws.sh"
+# --- the API callers' private load balancer: the app makes it at run time, so the platform's removal does not
+# take it away. Left behind it would keep its subnet (and, in a shared VPC, the other tool's VPC) from being deleted.
+run API_SERVICE=present
+[ "$rc" = 0 ] && ok "an API callers load balancer: the teardown succeeds" || bad "an API callers load balancer: exit $rc: $out"
+called "an API callers load balancer: asks Kubernetes to delete the Service" "-X DELETE"
+called "an API callers load balancer: the app's own Service, in its own namespace" "https://ABC.gr7.us-east-2.eks.amazonaws.com/api/v1/namespaces/cluster-manager/services/cluster-manager-api"
+called "an API callers load balancer: gets a token for the cluster" "eks get-token --cluster-name cm-host --region us-east-2"
+order="$(grep -n -E 'X DELETE|aws/platform destroy' "$WORK/calls" | cut -d: -f2- | sed -E 's#.*(X DELETE|aws/platform destroy).*#\1#' | tr '\n' ',')"
+[ "$order" = "X DELETE,aws/platform destroy," ] && ok "an API callers load balancer: removed before the platform" || bad "wrong order: $order"
+[ "$(grep -c 'curl ' "$WORK/calls")" = 3 ] && ok "an API callers load balancer: waits until it is gone" || bad "did not wait for the Service to go: $(grep -c 'curl ' "$WORK/calls") calls"
+grep -q 'sekret' "$WORK/calls" && bad "the cluster token was passed as an argument, where other processes can read it" || ok "the cluster token is never an argument"
+grep -q 'Bearer sekret' "$WORK/calls.stdin" && ok "the cluster token is sent" || bad "the cluster token was not sent"
+
+run
+[ "$rc" = 0 ] && ok "no API callers load balancer: succeeds" || bad "no API callers load balancer: exit $rc: $out"
+[ "$(grep -c 'curl ' "$WORK/calls")" = 1 ] && ok "no API callers load balancer: nothing to wait for" || bad "no API callers load balancer: $(grep -c 'curl ' "$WORK/calls") calls"
+
+run API_SERVICE=stuck CM_API_SERVICE_TRIES=3
+[ "$rc" != 0 ] && ok "a load balancer that does not go: stops" || bad "a load balancer that does not go: carried on"
+says "a load balancer that does not go: says what to do" "Settings"
+uncalled "a load balancer that does not go: the platform is kept" "aws/platform destroy"
+uncalled "a load balancer that does not go: the host cluster is kept" "aws/install destroy"
+
+for refusal in forbidden unreachable; do
+  run API_SERVICE=$refusal
+  [ "$rc" != 0 ] && ok "Kubernetes $refusal: stops" || bad "Kubernetes $refusal: carried on"
+  says "Kubernetes $refusal: says what to do" "Settings"
+  uncalled "Kubernetes $refusal: nothing is removed" "destroy"
+done
+
+run API_SERVICE=present
+called "the cluster's own certificate authority is used" "--cacert"
+
+run PARTIAL=1 API_SERVICE=present
+uncalled "a part-made install: no cluster, so no Service to remove" "curl "
+
 out="$(cd "$ROOT" && make -n uninstall 2>&1)"; says "make uninstall still runs the GCP script by default" "scripts/uninstall.sh"
 
 [ "$failures" -eq 0 ] && echo "uninstall (aws): all checks passed" || { echo "uninstall (aws): $failures failed"; exit 1; }

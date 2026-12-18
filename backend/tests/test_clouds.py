@@ -87,3 +87,13 @@ def test_the_cloud_can_be_swapped_for_a_test():
     finally:
         set_cloud(None)
     assert get_cloud().name == "gcp"
+
+
+def test_each_cloud_says_how_a_load_balancer_is_made_internal():
+    """Checked against the GKE and Kubernetes AWS cloud provider documentation, 2026-12-17. The AWS one is the
+    built-in integration's; aws-load-balancer-scheme is only honoured by the AWS Load Balancer Controller,
+    which this install does not have."""
+    from clouds.aws import Aws
+    from clouds.gcp import Gcp
+    assert Gcp.internal_lb_annotations == {"networking.gke.io/load-balancer-type": "Internal"}
+    assert Aws.internal_lb_annotations == {"service.beta.kubernetes.io/aws-load-balancer-internal": "true"}

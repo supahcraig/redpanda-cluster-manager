@@ -28,6 +28,11 @@ export const listFamilies = () => request('GET', '/families')
 export const addFamily = (name) => request('POST', '/families', { name })
 export const removeFamily = (name) => request('DELETE', `/families/${name}`)
 
+// Private ranges allowed to call this API, and the private address they call it on.
+export const listCallers = () => request('GET', '/callers')
+export const addCaller = (name, cidr) => request('POST', '/callers', { name, cidr })
+export const removeCaller = (name) => request('DELETE', `/callers/${encodeURIComponent(name)}`)
+
 export const listClusters = () => request('GET', '/clusters')
 export const getCluster = (id) => request('GET', `/clusters/${id}`)
 export const createCluster = (definition) => request('POST', '/clusters', definition)

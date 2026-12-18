@@ -44,10 +44,27 @@ class FakeKube:
         self.namespaces, self.resources, self.statuses, self.calls = set(), {}, {}, []
         self.auto, self.volumes = auto, 0
         self.consoles, self.console_address, self.rpk_result = {}, "198.51.100.9", None
+        # The internal load balancer for API callers: its Service as last applied, the address it is given, and
+        # ways for a test to make Kubernetes refuse.
+        self.api_service_body, self.api_address, self.api_fail, self.api_read_fail = None, "10.3.0.50", None, None
         # Brokers as Redpanda sees them: pod -> {node_id, membership_status, left}. A broker whose pod is gone
         # stays a member until it is decommissioned.
         self.members, self.spare_nodes, self._seq, self.departed = {}, {}, {}, {}
         self.drain_polls, self.drain_stuck = 2, False
+
+    async def apply_api_service(self, ns, service):
+        self.calls.append(("apply_api_service", ns))
+        if self.api_fail:
+            raise RuntimeError(self.api_fail)
+        self.api_service_body = service
+
+    async def api_service(self, ns):
+        if self.api_read_fail:
+            raise RuntimeError(self.api_read_fail)
+        body = self.api_service_body
+        if body is None:
+            return {"exists": False, "address": None, "ranges": []}
+        return {"exists": True, "address": self.api_address, "ranges": list(body["spec"]["loadBalancerSourceRanges"])}
 
     async def apply_console(self, ns, console, service):
         self.calls.append(("apply_console", ns))

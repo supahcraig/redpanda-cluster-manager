@@ -27,6 +27,8 @@ class Cloud:
     zone_re = re.compile(r"$^")
     stockout_markers = ()        # words in a Terraform error that mean "this zone has no capacity"
     reservation_address = ""     # the resource whose refusal is a stockout: nothing else exists yet
+    # The Service annotations that make a load balancer private to the network. Without them it faces the internet.
+    internal_lb_annotations = {}
 
     def derive(self, machine_type, disks, recorded=None):
         """What Redpanda is given on this machine. Raises DefinitionError if the cloud does not offer it.

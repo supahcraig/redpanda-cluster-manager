@@ -55,10 +55,27 @@ To benchmark with OMB:
 4. **Copy from the cluster's page, under Connection:**
    - **Seed brokers** go in the OMB settings and driver file. TLS off, SASL off.
    - **Metrics scrape targets** go in the OMB Prometheus settings. They are broker pod IPs and change each time a cluster is brought up.
-5. **Put the OMB workers in the cluster's zone** to avoid cross-zone traffic charges. The zone is shown beside the cluster's name and on each broker.
-6. **Tear this down before OMB.** While this install's subnet, router and NAT are in the OMB VPC, OMB cannot delete that VPC.
+5. **Optional: let OMB read the cluster list itself**, so the values in step 4 do not have to be copied by hand. See "Letting another tool call the API" below.
+6. **Put the OMB workers in the cluster's zone** to avoid cross-zone traffic charges. The zone is shown beside the cluster's name and on each broker.
+7. **Tear this down before OMB.** While this install's subnet, router and NAT are in the OMB VPC, OMB cannot delete that VPC.
 
 There are two Grafanas: OMB's, and this install's (which holds the broker metrics, labelled by namespace `cm-<name>`).
+
+### Letting another tool call the API
+
+The API is normally reachable only through the UI's public load balancer, which admits your own address. A tool running inside the network (OMB's backend, for one) cannot use that. To let it in, open **Settings** and go to **API callers**:
+
+1. **Check both tools are on the same network.** "This install's network" shows the cloud, region and VPC ID (and the project, on GCP), each with a copy button. Compare them with what the other tool shows.
+2. **Add a caller**: a name and the private range the other tool calls from. For OMB, the ranges to enter are shown in OMB under Settings, "This install's network". The install's default client ranges are offered as one-click suggestions. On GCP those are usually OMB's node and pod ranges; on AWS the setup writes the whole VPC range there, which is wider than OMB needs, so prefer OMB's own subnet ranges.
+3. **Copy the private address** once it appears (a minute or two after the first caller is added) and paste it into the other tool. For OMB: Settings, Cluster manager address.
+
+What this does: while there is at least one caller, the app keeps one internal load balancer in front of its own API, admitting exactly the callers' ranges. With no callers it does not exist. The public address, its allowlist and each cluster's Console are not changed.
+
+- **A caller gets the whole API.** The API has no login, so a caller can do everything the UI can: read every cluster, bring clusters up and down, delete them, add and remove brokers, and run rpk. A caller range should be only as wide as it needs to be. A `/0` is refused.
+- **The range must be able to route here**: the same VPC, or a peered one. On GCP the address is regional, so a caller in another region of the same VPC cannot reach it.
+- **"Not applied yet"** means the list and the load balancer disagree, because Kubernetes refused a change. The page shows which ranges the address still admits. This matters most after a remove: until it is applied, the removed range can still call the API. It is tried again with the next change, and when the control plane restarts.
+- **Uninstall removes it.** `make uninstall` deletes this load balancer before it removes the platform, and stops there if it cannot.
+- The callers and the address are also at `GET /api/callers`.
 
 ## Try it without a cloud
 
@@ -316,7 +333,7 @@ Delete every cluster in the UI and wait for each to finish. Then, before tearing
 make uninstall CLOUD=aws
 ```
 
-It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted.
+It refuses while any cluster still has an Auto Scaling group or a capacity reservation, removes the API callers' private load balancer if there is one, removes the platform, stops if a load balancer of the cluster is still being deleted (run it again a minute later), empties the state bucket and removes the host cluster and the network pieces it added. Between removing the host's nodes and removing its subnets it also deletes any network interface the EKS network plugin left behind for those nodes, which would otherwise keep a subnet from being deleted.
 
 ## Limits of this version
 
@@ -330,6 +347,8 @@ It refuses while any cluster still has an Auto Scaling group or a capacity reser
 ## Not yet verified on a real cluster
 
 The first real install is where these are settled; correct this list as they are.
+
+- **The API callers' private address.** Tested only against stand-ins for Kubernetes. Not yet seen on a real cluster: that GKE (`networking.gke.io/load-balancer-type: "Internal"`) and EKS (`service.beta.kubernetes.io/aws-load-balancer-internal: "true"`, with no AWS Load Balancer Controller installed) each give the Service a private address; that on AWS the load balancer lands in the install's private subnets (they carry the `kubernetes.io/role/internal-elb` tag it looks for); that the source ranges are enforced; that changing the ranges updates the load balancer in place; and that uninstall's removal of it, which calls the Kubernetes API directly with `curl`, is accepted on both clouds (on GCP through the cluster's DNS endpoint with a `gcloud` access token).
 
 - **The control plane's IAM roles.** `terraform/install/iam.tf` grants `roles/container.clusterAdmin`, `roles/compute.instanceAdmin.v1` and `roles/compute.securityAdmin`, a custom role holding the reservation permissions, the use of the node service account, and object access to the state bucket. The first real bring-up (2026-12-08) was refused `compute.reservations.create`, which is why the custom role exists. Whether the rest is enough, and whether any is broader than needed, is still unconfirmed. A missing permission shows as a failed "Reserve capacity and create nodes" step with the API's 403 message; after granting it, apply `terraform/install` again and press Retry.
 - **The control plane's database under load.** On the first real install a bring-up crashed with SQLite's "database is locked" and was left showing as running. The database now uses write-ahead logging and the engine waits out a busy database; this is tested against a stand-in, not yet re-run on a real install. An operation that is ever left running for no reason is cleared by restarting the control plane pod, which marks it failed so it can be retried.

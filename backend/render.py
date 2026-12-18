@@ -124,6 +124,33 @@ def console_service(name, nodeport, address, allowed_cidrs):
     return {"apiVersion": "v1", "kind": "Service", "metadata": {"name": CONSOLE_PUBLIC_SERVICE}, "spec": spec}
 
 
+API_SERVICE = "cluster-manager-api"
+APP_SELECTOR, APP_PORT, APP_TARGET_PORT = {"app": "cluster-manager"}, 80, 8000     # as charts/cluster-manager runs the app
+MANAGED_BY = {"app.kubernetes.io/managed-by": "cluster-manager"}
+
+
+def api_service(cidrs, internal_annotations):
+    """An internal load balancer in front of this app's own API, open only to the callers' ranges. None when
+    there are none: a load balancer with no source ranges admits everyone."""
+    ranges = sorted(set(cidrs))
+    if not ranges:
+        return None
+    if not internal_annotations:
+        raise ValueError("this cloud has no way to make a load balancer internal, so the API is not given one")
+    if any(r.endswith("/0") for r in ranges):
+        raise ValueError("a /0 range would open the API to every address")
+    return {
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": {"name": API_SERVICE, "labels": dict(MANAGED_BY), "annotations": dict(internal_annotations)},
+        "spec": {
+            "type": "LoadBalancer",
+            "loadBalancerSourceRanges": ranges,
+            "selector": dict(APP_SELECTOR),
+            "ports": [{"name": "http", "port": APP_PORT, "targetPort": APP_TARGET_PORT}],
+        },
+    }
+
+
 # The dashboard the install ships (terraform/platform/dashboards/redpanda-ops.json) and its cluster variable.
 GRAFANA_DASHBOARD_UID = "FejE4c6nz"
 GRAFANA_CLUSTER_VARIABLE = "self_managed_cluster"

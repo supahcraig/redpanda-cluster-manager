@@ -146,6 +146,7 @@ class FixtureEc2:
 
 
 class Aws(Cloud):
+    internal_lb_annotations = {"service.beta.kubernetes.io/aws-load-balancer-internal": "true"}   # the built-in AWS integration's; it places the load balancer in subnets tagged kubernetes.io/role/internal-elb
     name = "aws"
     zone_re = re.compile(r"^[a-z]+(-[a-z0-9]+)*-[0-9]+[a-z]$")   # us-east-2a, us-gov-west-1a, us-east-1-bos-1a
     stockout_markers = ("InsufficientInstanceCapacity",)

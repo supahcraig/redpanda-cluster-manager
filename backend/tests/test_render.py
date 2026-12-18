@@ -127,3 +127,46 @@ def test_the_public_console_service_is_limited_to_the_allowed_ranges():
     assert s["spec"]["loadBalancerSourceRanges"] == ["203.0.113.7/32"]
     assert s["spec"]["ports"] == [{"name": "http", "port": 9001, "targetPort": 8080}]
     assert s["spec"]["selector"] == {CONSOLE_LABEL: "t1"}
+
+
+# --- the private address for API callers ---
+
+INTERNAL = {"networking.gke.io/load-balancer-type": "Internal"}
+
+
+def test_no_api_service_without_callers():
+    from render import api_service
+    assert api_service([], INTERNAL) is None            # an empty source list would admit everyone
+
+
+def test_the_api_service_is_internal_and_limited_to_the_callers():
+    from render import API_SERVICE, api_service
+    s = api_service(["10.68.0.0/14", "10.1.0.0/16", "10.1.0.0/16"], INTERNAL)
+    assert s["kind"] == "Service" and s["metadata"]["name"] == API_SERVICE
+    assert s["metadata"]["annotations"] == INTERNAL
+    assert s["metadata"]["labels"]["app.kubernetes.io/managed-by"] == "cluster-manager"
+    assert s["spec"]["type"] == "LoadBalancer"
+    assert s["spec"]["loadBalancerSourceRanges"] == ["10.1.0.0/16", "10.68.0.0/14"]     # each once, in a steady order
+    assert "loadBalancerIP" not in s["spec"]
+
+
+def test_the_api_service_refuses_to_be_public():
+    from render import api_service
+    import pytest
+    with pytest.raises(ValueError):
+        api_service(["10.1.0.0/16"], {})                # no annotation would make it an internet-facing load balancer
+    with pytest.raises(ValueError):
+        api_service(["0.0.0.0/0"], INTERNAL)
+
+
+def test_the_api_service_points_at_the_app_as_the_chart_runs_it():
+    """The selector and port are the chart's: if the chart changes, this must change with it."""
+    import os
+    import re
+    from render import api_service
+    chart = open(os.path.join(os.path.dirname(__file__), "..", "..", "charts", "cluster-manager", "templates", "app.yaml")).read()
+    public = chart[chart.index("kind: Service"):]
+    s = api_service(["10.1.0.0/16"], INTERNAL)
+    assert s["spec"]["selector"] == {"app": re.search(r"selector:\n\s+app: (\S+)", public).group(1)}
+    assert s["spec"]["ports"] == [{"name": "http", "port": int(re.search(r"- port: (\d+)", public).group(1)),
+                                   "targetPort": int(re.search(r"targetPort: (\d+)", public).group(1))}]

@@ -133,3 +133,97 @@ def test_a_load_balancers_address_is_its_ip_or_on_aws_its_dns_name():
     assert ingress_address(service()) is None                      # not assigned yet
     assert ingress_address(None) is None                           # no service at all
     assert ingress_address(N(status=N(load_balancer=None))) is None
+
+
+def test_the_apps_own_namespace_is_the_pods_or_a_default(tmp_path):
+    from kube import own_namespace
+    mount = tmp_path / "namespace"
+    mount.write_text("platform-tools\n")
+    assert own_namespace(str(mount)) == "platform-tools"
+    assert own_namespace(str(tmp_path / "absent")) == "cluster-manager"       # make local and the tests: no pod
+
+
+# --- the internal load balancer for API callers, against a stand-in for the Kubernetes client ---
+
+class _Missing(Exception):
+    status = 404
+
+
+class _Core:
+    """Just the Service calls, keeping what was asked."""
+
+    def __init__(self, existing=None):
+        self.service, self.calls = existing, []
+
+    def read_namespaced_service(self, name, ns):
+        self.calls.append(("read", name, ns))
+        if self.service is None:
+            raise _Missing()
+        return self.service
+
+    def create_namespaced_service(self, ns, body):
+        self.calls.append(("create", ns, body))
+
+    def patch_namespaced_service(self, name, ns, body):
+        self.calls.append(("patch", name, ns, body))
+
+    def delete_namespaced_service(self, name, ns):
+        self.calls.append(("delete", name, ns))
+
+
+def _kube(existing=None):
+    from types import SimpleNamespace as N
+    from kube import Kube
+    k = object.__new__(Kube)
+    k.core, k._client = _Core(existing), N(ApiException=_Missing)
+    return k
+
+
+def _service(labels, ranges=("10.1.0.0/16",), ip="10.3.0.50"):
+    from types import SimpleNamespace as N
+    return N(metadata=N(labels=labels), spec=N(load_balancer_source_ranges=list(ranges)),
+             status=N(load_balancer=N(ingress=[N(ip=ip, hostname=None)])))
+
+
+OURS = {"app.kubernetes.io/managed-by": "cluster-manager"}
+BODY = {"metadata": {"name": "cluster-manager-api"}}
+
+
+async def test_the_api_service_is_created_when_it_is_not_there():
+    k = _kube()
+    await k.apply_api_service("cluster-manager", BODY)
+    assert ("create", "cluster-manager", BODY) in k.core.calls
+
+
+async def test_the_api_service_is_changed_when_it_is_there():
+    k = _kube(_service(OURS))
+    await k.apply_api_service("cluster-manager", BODY)
+    assert ("patch", "cluster-manager-api", "cluster-manager", BODY) in k.core.calls
+    assert not [c for c in k.core.calls if c[0] == "create"]
+
+
+async def test_the_api_service_is_removed_with_no_callers_and_that_is_fine_when_it_is_already_gone():
+    k = _kube(_service(OURS))
+    await k.apply_api_service("cluster-manager", None)
+    assert ("delete", "cluster-manager-api", "cluster-manager") in k.core.calls
+    gone = _kube()
+    await gone.apply_api_service("cluster-manager", None)
+    assert not [c for c in gone.core.calls if c[0] == "delete"]
+
+
+@pytest.mark.parametrize("body", [BODY, None])
+async def test_a_service_of_that_name_this_app_did_not_make_is_never_touched(body):
+    from kube import NotOurs
+    k = _kube(_service({"app": "someone-elses"}))
+    with pytest.raises(NotOurs):
+        await k.apply_api_service("cluster-manager", body)
+    assert [c[0] for c in k.core.calls] == ["read"]
+
+
+async def test_the_api_service_is_read_back_with_its_address_and_ranges():
+    assert await _kube().api_service("cluster-manager") == {"exists": False, "address": None, "ranges": []}
+    k = _kube(_service(OURS, ranges=("10.1.0.0/16", "10.68.0.0/14")))
+    assert await k.api_service("cluster-manager") == {"exists": True, "address": "10.3.0.50", "ranges": ["10.1.0.0/16", "10.68.0.0/14"]}
+    unassigned = _service(OURS)
+    unassigned.status.load_balancer.ingress = None
+    assert (await _kube(unassigned).api_service("cluster-manager"))["address"] is None

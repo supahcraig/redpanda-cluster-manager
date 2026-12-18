@@ -27,6 +27,10 @@ if [ -n "$left$held" ]; then
   exit 1
 fi
 
+# The app makes this one itself at run time, so removing the platform does not take it away.
+CM_KUBE_URL="https://$(out cluster_dns_endpoint)" CM_KUBE_TOKEN="$(gcloud auth print-access-token)" \
+  scripts/remove-api-service.sh
+
 echo "Removing the platform and control plane..."
 terraform -chdir=terraform/platform destroy
 

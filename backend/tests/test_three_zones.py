@@ -262,11 +262,20 @@ async def test_three_zones_on_an_install_with_two_are_refused_with_the_reason(cl
     r = await client.post("/api/clusters", json={**THREE_DEFN, "zones": ["us-central1-a", "us-central1-b", "us-central1-c"]})
     assert r.status_code == 422 and "us-central1-c is not one of this install's zones" in r.json()["detail"]
     meta = (await client.get("/api/meta")).json()["three_zones"]
-    assert meta["zones"] == [] and "this install has 2 zones" in meta["reason"]
+    assert "this install has 2 zones" in meta["reason"]
 
 
-async def test_meta_offers_the_installs_three_zones(client):
-    assert (await client.get("/api/meta")).json()["three_zones"] == {"zones": THREE, "reason": None}
+async def test_meta_says_three_zones_can_be_made(client):
+    meta = (await client.get("/api/meta")).json()
+    assert meta["three_zones"] == {"reason": None} and meta["zone_problems"] == {}
+
+
+async def test_three_zones_may_be_any_three_of_an_install_with_more(client, monkeypatch):
+    monkeypatch.setenv("CM_ZONES", "us-central1-a,us-central1-b,us-central1-c,us-central1-f")
+    r = await client.post("/api/clusters", json={**THREE_DEFN, "zones": ["us-central1-f", "us-central1-b", "us-central1-c"]})
+    assert r.status_code == 201, r.text
+    r = await client.post("/api/clusters", json={**THREE_DEFN, "name": "t2", "zones": ["us-central1-a", "us-central1-b", "us-central1-d"]})
+    assert r.status_code == 422 and "us-central1-d is not one of this install's zones" in r.json()["detail"]
 
 
 async def test_two_zones_are_refused_by_the_api(client):

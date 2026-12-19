@@ -337,24 +337,38 @@ async def test_a_machine_outside_a_cluster_group_is_never_terminated():
 
 
 def test_three_zones_need_a_subnet_in_each_and_the_type_offered_in_all_three(aws):
-    assert aws.three_zones(SETTINGS, "i4i.large") is None
+    three = ["us-east-2a", "us-east-2b", "us-east-2c"]
+    assert aws.three_zones(SETTINGS, three, "i4i.large") is None
 
     class TwoZones(FixtureEc2):
         def offered_zones(self, machine_type):
             return {"us-east-2a", "us-east-2c"}
-    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS, "i4i.large") == "i4i.large is not offered in us-east-2b"
-    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS) is None        # no machine type: the install alone
+    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS, three, "i4i.large") == "i4i.large is not offered in us-east-2b"
+    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS, three) is None        # no machine type: the zones alone
     no_c = types.SimpleNamespace(**{**vars(SETTINGS), "subnet_ids": "us-east-2a=subnet-a,us-east-2b=subnet-b"})
-    assert aws.three_zones(no_c) == "this install has no private subnet in us-east-2c"
+    assert aws.three_zones(no_c, three) == "this install has no private subnet in us-east-2c"
+    assert aws.zone_problems(no_c) == {"us-east-2c": "this install has no private subnet in it"}
+    assert aws.zone_problems(SETTINGS) == {}
     two = types.SimpleNamespace(**{**vars(SETTINGS), "zone_list": ["us-east-2a", "us-east-2b"]})
     assert "this install has 2 zones" in aws.three_zones(two)
+
+
+def test_three_zones_are_any_three_of_an_install_with_more(aws):
+    six = [f"us-east-2{c}" for c in "abcdef"]
+    many = types.SimpleNamespace(**{**vars(SETTINGS), "zone_list": six,
+                                    "subnet_ids": ",".join(f"{z}=subnet-{z[-1]}" for z in six)})
+    assert aws.three_zones(many) is None
+    assert aws.three_zones(many, ["us-east-2d", "us-east-2b", "us-east-2f"]) is None
+    only_b = types.SimpleNamespace(**{**vars(many), "subnet_ids": "us-east-2b=subnet-b"})
+    assert aws.three_zones(only_b, ["us-east-2d", "us-east-2b", "us-east-2f"]) == \
+        "this install has no private subnet in us-east-2d, us-east-2f"
 
 
 def test_an_unreadable_catalogue_is_no_reason_to_refuse_three_zones(aws):
     class Unreadable(FixtureEc2):
         def offered_zones(self, machine_type):
             raise CatalogueError("throttled")
-    assert Aws(Unreadable(), ["i4i"]).three_zones(SETTINGS, "i4i.large") is None
+    assert Aws(Unreadable(), ["i4i"]).three_zones(SETTINGS, ["us-east-2a", "us-east-2b", "us-east-2c"], "i4i.large") is None
 
 
 def test_a_failed_release_names_each_zones_reservation_and_group(aws):

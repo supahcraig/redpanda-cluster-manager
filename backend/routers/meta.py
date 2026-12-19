@@ -18,9 +18,10 @@ async def meta():
         "project_id": s.project_id,
         "region": s.region,
         "zones": s.zone_list,
-        # A three-zone cluster is always in the install's three zones. reason: why not, if it cannot be.
-        "three_zones": {"zones": s.zone_list if len(s.zone_list) == 3 else [],
-                        "reason": await asyncio.to_thread(get_cloud().three_zones, s)},
+        # A three-zone cluster is in any three of the zones. reason: why none can be made here at all, if so.
+        "three_zones": {"reason": await asyncio.to_thread(get_cloud().three_zones, s)},
+        # Zones listed by the install that no cluster can be placed in, each with the reason.
+        "zone_problems": await asyncio.to_thread(get_cloud().zone_problems, s),
         "vpc_id": s.vpc_id,
         "host_cluster": s.host_cluster,
         "redpanda_versions": s.version_list,

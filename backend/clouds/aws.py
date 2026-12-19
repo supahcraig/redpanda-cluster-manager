@@ -251,12 +251,12 @@ class Aws(Cloud):
             return list(settings.zone_list)      # not knowing is no reason to refuse; the reservation will say
         return [z for z in settings.zone_list if z in offered]
 
-    def three_zones(self, settings, machine_type=None):
-        reason = super().three_zones(settings, machine_type)
-        if reason:
+    def three_zones(self, settings, zones=None, machine_type=None):
+        reason = super().three_zones(settings, zones, machine_type)
+        if reason or not zones:
             return reason
         subnets = subnet_map(settings)
-        missing = [z for z in settings.zone_list if not subnets.get(z)]
+        missing = [z for z in zones if not subnets.get(z)]
         if missing:
             return f"this install has no private subnet in {', '.join(missing)}"
         if machine_type:
@@ -264,10 +264,14 @@ class Aws(Cloud):
                 offered = self._cached(("zones", machine_type), lambda: self.ec2.offered_zones(machine_type))
             except CatalogueError:
                 return None                      # not knowing is no reason to refuse; the reservations will say
-            absent = [z for z in settings.zone_list if z not in offered]
+            absent = [z for z in zones if z not in offered]
             if absent:
                 return f"{machine_type} is not offered in {', '.join(absent)}"
         return None
+
+    def zone_problems(self, settings):
+        subnets = subnet_map(settings)
+        return {z: "this install has no private subnet in it" for z in settings.zone_list if not subnets.get(z)}
 
     def import_ids(self, variables):
         """AWS names most things with generated IDs, so what a cut-off run left behind is looked up by the name

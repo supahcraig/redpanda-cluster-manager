@@ -13,12 +13,12 @@ variable "zone" {
 }
 
 variable "zones" {
-  description = "Zones a Redpanda cluster may be placed in, in the order \"any zone\" tries them."
+  description = "Zones a Redpanda cluster may be placed in, in the order \"any zone\" tries them. List every zone the brokers might need: a zone costs nothing until a cluster uses it."
   type        = list(string)
 
   validation {
-    condition     = length(var.zones) >= 1 && length(var.zones) <= 3 && length(distinct(var.zones)) == length(var.zones)
-    error_message = "zones must list 1 to 3 different zones: a Redpanda cluster is in one zone or in the install's three."
+    condition     = length(var.zones) >= 1 && length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones must list at least one zone, and only different zones."
   }
 }
 

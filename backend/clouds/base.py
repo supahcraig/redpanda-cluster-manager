@@ -63,14 +63,18 @@ class Cloud:
         """In words, what a cluster may have in `zones`, by the names it is found under: for a failed release."""
         raise NotImplementedError
 
-    def three_zones(self, settings, machine_type=None):
-        """Why a three-zone cluster cannot be made on this install (with this machine type), or None if it can.
-        The three zones are always the install's own three."""
-        zones = settings.zone_list
-        if len(zones) != 3:
-            return (f"this install has {len(zones)} zone{'' if len(zones) == 1 else 's'} ({', '.join(zones) or 'none'}); "
-                    "a three-zone cluster needs an install with three")
+    def three_zones(self, settings, zones=None, machine_type=None):
+        """Why a three-zone cluster cannot be made in `zones` (any three of the install's), with this machine type,
+        or None if it can. With no zones: why no three-zone cluster can be made on this install at all."""
+        listed = settings.zone_list
+        if len(listed) < 3:
+            return (f"this install has {len(listed)} zone{'' if len(listed) == 1 else 's'} ({', '.join(listed) or 'none'}); "
+                    "a three-zone cluster needs an install with at least three")
         return None
+
+    def zone_problems(self, settings):
+        """The install's zones that no cluster can be placed in, each with the reason."""
+        return {}
 
     def candidate_zones(self, settings, machine_type):
         """The zones "any zone" tries, in order."""

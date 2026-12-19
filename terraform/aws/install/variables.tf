@@ -4,12 +4,28 @@ variable "region" {
 }
 
 variable "zones" {
-  description = "Zones a Redpanda cluster may be placed in, in the order \"any zone\" tries them. EKS needs at least two."
+  description = "Zones a Redpanda cluster may be placed in: list every zone of the region the brokers might need. \"Any zone\" tries them in this order; the order can be changed freely, because each zone's subnets sit at a place fixed by its letter."
   type        = list(string)
 
   validation {
-    condition     = length(var.zones) >= 2 && length(var.zones) <= 3 && length(distinct(var.zones)) == length(var.zones)
-    error_message = "zones must list 2 or 3 different zones: EKS needs subnets in at least two, and a Redpanda cluster is in one zone or in the install's three."
+    condition     = length(var.zones) >= 2 && length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones must list at least 2 different zones."
+  }
+  validation {
+    # The letter places the zone's subnets in cidr: a to g, seven places (see network.tf).
+    condition     = alltrue([for z in var.zones : can(regex("^[a-z]+(-[a-z]+)+-[0-9]+[a-g]$", z))])
+    error_message = "Each zone must be a region's zone ending in a letter from a to g, such as us-east-1d. Local and Wavelength zones are not supported."
+  }
+}
+
+variable "host_zones" {
+  description = "The two (or more) zones the host's EKS control plane and system nodes use. Set once: changing them can replace the host cluster. Each must also be in zones. Adding or reordering zones never touches them. Unset, the first two of zones: set it, so that reordering zones cannot move the host."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.host_zones == null ? true : length(var.host_zones) >= 2 && length(distinct(var.host_zones)) == length(var.host_zones)
+    error_message = "host_zones must list at least 2 different zones: EKS needs subnets in two."
   }
 }
 

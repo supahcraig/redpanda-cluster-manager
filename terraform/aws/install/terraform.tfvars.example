@@ -2,8 +2,14 @@
 
 region = "us-east-2"
 
-# Zones a Redpanda cluster may be placed in. "Any zone" tries them in this order. At least two: EKS needs that.
+# Zones a Redpanda cluster may be placed in: every zone of the region, so no benchmark is ever kept out of one.
+# A zone costs nothing until a cluster uses it. "Any zone" tries them in this order, and the order can be changed
+# at any time: each zone's subnets are placed by its letter (a to g), not by where it is in this list.
 zones = ["us-east-2a", "us-east-2b", "us-east-2c"]
+
+# The two zones the host's own EKS control plane and system nodes run in. Set once and leave alone: changing them
+# can replace the host cluster. Both must be in zones and offer the host's node type (system_instance_type).
+host_zones = ["us-east-2a", "us-east-2b"]
 
 # --- Network: choose one ---
 

@@ -6,6 +6,10 @@ output "zones" {
   value = var.zones
 }
 
+output "host_zones" {
+  value = local.host_zones
+}
+
 output "default_client_cidrs" {
   value = var.default_client_cidrs
 }

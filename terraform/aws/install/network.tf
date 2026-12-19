@@ -1,6 +1,8 @@
 # The install works inside one block, var.cidr: a new VPC's whole range, or a free block of an existing VPC.
 # From it: a private subnet per zone (nodes and pods; the VPC CNI gives pods addresses from the node's subnet)
 # and a small public subnet per zone (load balancers and the NAT gateway only).
+# Each zone's subnets sit at a place fixed by the zone's letter (a is the first, g the seventh), never by its
+# position in var.zones: zones can be added, removed or reordered without moving another zone's subnets.
 
 data "aws_vpc" "existing" {
   count = var.create_vpc ? 0 : 1
@@ -49,9 +51,13 @@ locals {
   vpc_id              = var.create_vpc ? aws_vpc.own[0].id : var.vpc_id
   internet_gateway_id = var.create_vpc ? aws_internet_gateway.own[0].id : data.aws_internet_gateway.existing[0].id
 
-  # Private: the first six eighths of the block, one per zone. Public: thirty-seconds of the last eighth.
-  private_cidrs = { for i, z in var.zones : z => cidrsubnet(var.cidr, 3, i) }
-  public_cidrs  = { for i, z in var.zones : z => cidrsubnet(cidrsubnet(var.cidr, 3, 7), 5, i) }
+  # A zone's place: its letter, a = 0 to g = 6. A zone that does not end in a to g is refused by variables.tf.
+  letters = { a = 0, b = 1, c = 2, d = 3, e = 4, f = 5, g = 6 }
+  place   = { for z in var.zones : z => lookup(local.letters, substr(z, length(z) - 1, 1), 0) }
+
+  # Private: the first seven eighths of the block, one per zone letter. Public: thirty-seconds of the last eighth.
+  private_cidrs = { for z, i in local.place : z => cidrsubnet(var.cidr, 3, i) }
+  public_cidrs  = { for z, i in local.place : z => cidrsubnet(cidrsubnet(var.cidr, 3, 7), 5, i) }
 }
 
 resource "aws_subnet" "private" {
@@ -97,7 +103,8 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
-# One NAT gateway, in the first zone's public subnet: nodes pull images and reach AWS APIs through it.
+# One NAT gateway, in the first host zone's public subnet: nodes pull images and reach AWS APIs through it.
+# It does not move when zones change.
 resource "aws_eip" "nat" {
   domain = "vpc"
   tags   = { Name = "${var.name}-nat" }
@@ -105,7 +112,7 @@ resource "aws_eip" "nat" {
 
 resource "aws_nat_gateway" "this" {
   allocation_id = aws_eip.nat.id
-  subnet_id     = aws_subnet.public[var.zones[0]].id
+  subnet_id     = aws_subnet.public[local.host_zones[0]].id
   tags          = { Name = var.name }
 
   depends_on = [aws_route_table_association.public]

@@ -51,15 +51,15 @@ async def list_clusters(db: AsyncSession = Depends(get_db)):
 
 
 def check_zone(defn):
-    """A named zone must be one this install places clusters in. Three zones must be the install's three, and
-    the install must be able to place this machine type in all of them: refused here, before anything is reserved."""
+    """A named zone must be one this install places clusters in. Three zones may be any three of them, and the
+    install must be able to place this machine type in all three: refused here, before anything is reserved."""
     settings = get_settings()
     zones = settings.zone_list
     for zone in defn.zones:
         if zone != ANY_ZONE and zone not in zones:
             raise HTTPException(422, f"zone {zone} is not one of this install's zones: {', '.join(zones)}")
     if len(defn.zones) == ZONES_PER_SPREAD:
-        reason = get_cloud().three_zones(settings, defn.machine_type)
+        reason = get_cloud().three_zones(settings, list(defn.zones), defn.machine_type)
         if reason:
             raise HTTPException(422, f"a three-zone cluster cannot be made here: {reason}")
 

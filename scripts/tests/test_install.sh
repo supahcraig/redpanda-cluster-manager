@@ -38,7 +38,15 @@ grep -q 'if !startswith(lookup(s.tags, "Name", ""), "${var.name}-")' terraform/a
   && ok "aws/install: a second apply does not mistake its own subnets for someone else's" || bad "aws/install: the overlap check counts the install's own subnets"
 grep -q 'CM_CLOUD *= *"aws"' terraform/aws/platform/platform.tf && ok "aws/platform: tells the control plane it is on AWS" || bad "aws/platform: CM_CLOUD is not set"
 grep -q 'length(var.zones) <= 3' terraform/aws/install/variables.tf \
-  && ok "aws/install: at most three zones" || bad "aws/install: more than three zones are allowed"
+  && bad "aws/install: zones are capped: an install should be able to list every zone of its region" || ok "aws/install: zones are not capped"
+mkdir -p "$WORK/terraform/aws/install/tests" && cp terraform/aws/install/tests/*.tftest.hcl "$WORK/terraform/aws/install/tests/"
+terraform -chdir="$WORK/terraform/aws/install" test -no-color >/dev/null 2>&1 \
+  && ok "aws/install: each zone's subnets sit where its letter puts them, whatever the order (terraform test)" \
+  || bad "aws/install: terraform test: $(terraform -chdir="$WORK/terraform/aws/install" test -no-color 2>&1 | grep -E 'fail|Error' | head -6)"
+[ "$(grep -c 'subnet_ids *= *\[for z in local.host_zones : aws_subnet.private\[z\].id\]' terraform/aws/install/eks.tf)" = 2 ] \
+  && ok "aws/install: the EKS control plane and system nodes use only the host zones" || bad "aws/install: the host cluster uses more than the host zones"
+grep -q 'aws_subnet.public\[local.host_zones\[0\]\]' terraform/aws/install/network.tf \
+  && ok "aws/install: the NAT gateway is in a host zone, so it stays put when zones change" || bad "aws/install: the NAT gateway follows the zone list"
 grep -A3 'resources: \["nodes"\]' charts/cluster-manager/templates/rbac.yaml | grep -q '"patch"' \
   && ok "chart: nodes may be patched, to cordon a machine when a broker is failed on purpose" || bad "chart: no patch on nodes"
 grep -Eq 'recommended|latest' terraform/aws/install/eks.tf && bad "aws/install: an unpinned image or add-on version" || ok "aws/install: node image and add-ons are pinned"
@@ -136,7 +144,9 @@ has "refuses a zone outside the region" "us-east1-b"
 out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=[]')"
 has "refuses an empty zone list" "zones"
 out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=["us-central1-a","us-central1-b","us-central1-c","us-central1-f"]')"
-has "refuses a fourth zone: a cluster is in one zone or the install's three" "1 to 3 different zones"
+has "takes every zone of the region" "Plan:"
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=["us-central1-a","us-central1-a"]')"
+has "refuses a zone listed twice" "different zones"
 
 # --- platform: the control plane image must be pinned ---
 grep -q 'latest' terraform/platform/variables.tf && ok "platform: has a check against latest" || bad "platform: no check against an unpinned image"

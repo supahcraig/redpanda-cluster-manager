@@ -29,7 +29,7 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 - **One host Kubernetes cluster per install** (GKE on GCP, EKS on AWS), in one region of one project or account. The control plane runs in it. Another region, project, account or cloud is another install.
 - **Each Redpanda cluster is a group of broker machines and a namespace of that host cluster.** The machines are a node pool on GCP and an Auto Scaling group per zone on AWS. They are labelled and tainted for that cluster alone, its namespace is `cm-<name>`, and it has its own Kafka NodePort. No cluster gets a Kubernetes cluster of its own, so a bring-up takes minutes, not the half hour a new GKE or EKS cluster takes.
 - **Machines come from Terraform, Redpanda from the operator.** For each cluster the control plane runs a small Terraform module (a capacity reservation per zone, the broker machines, a client firewall rule or security group), then writes a Redpanda resource that the Redpanda Operator carries out.
-- **A cluster is in exactly one zone, or exactly three.** Never two. Across three zones the brokers are always spread evenly: the broker count is a multiple of 3, at creation and after every change, and the three zones are always the install's three (an install has at most three). There is no "any three zones".
+- **A cluster is in exactly one zone, or exactly three.** Never two. Across three zones the brokers are always spread evenly: the broker count is a multiple of 3, at creation and after every change. The three are any three of the install's zones, ticked on the form; there is no "any three zones". An install lists every zone of its region, so a cluster can be put next to (or deliberately away from) whatever will load it.
 - **Each broker's rack is its machine's zone.** Rack awareness is always on and set from the node's `topology.kubernetes.io/zone` label, with nothing to configure. In a one-zone cluster every broker has the same rack; in a three-zone cluster Redpanda places each partition's replicas in different zones. The broker table shows it as "Zone (rack)".
 - **Capacity is reserved first, in every zone, before any machine.** If a zone cannot supply the machines, the bring-up fails within seconds. "Any zone" tries each configured zone in turn. A three-zone cluster takes all three zones or none: it never falls back to other zones or fewer.
 - **A failed bring-up leaves nothing behind and nothing billing.** If reserving or creating the machines fails for any reason, everything that attempt made is released and the release is confirmed before the operation fails. If the release itself fails, the error says exactly what may still exist and be billing; Retry finishes the release (then tries again), and Bring down removes it too. A failure after the machines exist (nodes or brokers not becoming ready) keeps them: the page says what is held, a reservation bills from the moment it is created, Retry continues from the failed step, and Bring down releases everything.
@@ -333,7 +333,8 @@ Before anything is built it works out the install's settings, prints them, and w
 | Setting | How it is chosen |
 |---|---|
 | Region | The region the VPC is in. With no VPC, the AWS CLI's default, or `REGION=<region>` on the command line |
-| Zones | Up to three zones of the region; the zones an existing VPC already uses come first |
+| Zones | Every zone of the region (Local and Wavelength Zones aside); the zones an existing VPC already uses come first, which is the order "any zone" tries them in |
+| Host zones | Two of those, for the host's own EKS control plane and system nodes: the first two that offer its node type (`m7i.xlarge`), preferring zones the VPC already uses |
 | Address block | In an existing VPC, the first free /18 (or /19) that overlaps none of its subnets. In its own VPC, `10.3.0.0/16` |
 | Client ranges | An existing VPC's own range, so machines in it (an OMB rig's) can reach each new cluster |
 | Image | The one GitHub publishes for this repository; nothing is built or pushed |
@@ -342,6 +343,8 @@ Before anything is built it works out the install's settings, prints them, and w
 Then two applies, each showing its plan and asking first: the network, the EKS cluster, the state bucket and the roles; then the platform and the control plane. It ends by printing `ui_url` and `grafana_url`. A load balancer's name can take a minute to appear; if the output says so, run `make deploy CLOUD=aws` again.
 
 In an existing VPC the install adds its own subnets (a private and a small public one per zone), route tables and one NAT gateway, and uses the VPC's internet gateway. It changes nothing that is already there.
+
+**Zones can be changed later without a rebuild.** Each zone's subnets sit at a place in the address block fixed by the zone's letter (`a` first, up to `g`), not by its position in `zones`, so adding a zone, removing one no cluster uses, or reordering them never moves another zone's subnets. The EKS control plane, the system nodes and the NAT gateway use only `host_zones`, so they are untouched too. `host_zones` is the one zone setting to leave alone once installed: changing it can replace the host cluster. Subnets cost nothing; the one NAT gateway is shared by every zone.
 
 **To change a setting**, edit the file it was written to and run `make install CLOUD=aws` again: settings that exist are never overwritten. Delete a file to have it worked out afresh. `terraform.tfvars.example` beside each one lists every setting. `make setup CLOUD=aws` does only this first step, if you want to read the settings before anything is built.
 
@@ -389,7 +392,9 @@ The same thing by hand, in order. `REGION` is the install's region (`terraform -
 ## Upgrade notes
 
 - **Past 0.1.10: delete every cluster before upgrading.** A cluster now records the list of zones it holds in place of one zone, and nothing is carried over: a cluster made by 0.1.10 would lose the zone its machines are in.
-- **An install has at most three zones.** On GCP, an install whose `zones` lists four or more is refused at its next apply: keep three (the three a three-zone cluster will use). The AWS setup has only ever chosen three.
+- **0.1.12: an install lists every zone, and a three-zone cluster uses any three of them.** The zone cap of 0.1.11 is gone.
+  - **AWS: rebuild the install once.** Its subnets are now placed by zone letter, not list position, which moves some of an existing install's subnets. (`make uninstall` works with the old settings file as it is: unset, `host_zones` is the first two zones.) Delete every cluster, `make uninstall CLOUD=aws`, delete `terraform/aws/install/terraform.tfvars` so every zone and the host zones are worked out afresh, then `make install CLOUD=aws VPC=<the same VPC>`. Do not apply the new install over the old one: a zone's new subnet can need the block another zone's old subnet still holds.
+  - **GCP: add zones to `zones` at will** and apply; nothing is rebuilt.
 - **The control plane may now cordon nodes and delete pods**, for failing a broker on purpose. Applying the platform step (`make deploy`) grants it; it cordons only a cluster's own machines, checked by label first.
 - **0.1.10 and later show their own version** at the foot of the UI's menu. 0.1.9 and earlier show none.
 - **Past 0.1.9: delete every cluster before upgrading**, on either cloud. A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
@@ -397,7 +402,8 @@ The same thing by hand, in order. `REGION` is the install's region (`terraform -
 ## Limits of this version
 
 - GCP or AWS, one per install. On GCP `n2d-standard` machines only; on AWS the families on the Machine families page. Local NVMe only, striped into one XFS volume per broker.
-- One zone or three per cluster, never two; with three, the install's three and an equal number of brokers in each.
+- One zone or three per cluster, never two; with three, an equal number of brokers in each.
+- On AWS, zones whose names end in `a` to `g` (seven places in the address block); no Local or Wavelength Zones.
 - Plaintext Kafka with no authentication, and no login on the UI.
 - Apart from its broker count, a running cluster cannot be changed.
 - A broker to remove cannot be chosen: it is always the highest-numbered (on a three-zone cluster, the three highest, and only if they are one per zone).
@@ -424,6 +430,7 @@ The first real install is where these are settled; correct this list as they are
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 - **Zones as a list (since 0.1.9).** Every cluster module now makes its reservation, and on AWS its launch template and Auto Scaling group, once per zone. Checked by offline plans and a mocked AWS provider; not yet applied. On the first bring-up: on GCP, that the one-zone pool consumes its reservation (its in-use count reaches the broker count); on AWS, that the reservation and group are named `cm-<name>-<zone>-brokers` and `cm-<name>-<zone>` and instances land in the reservation.
 - **Three-zone clusters (0.1.11).** Tested only against stand-ins for Terraform and Kubernetes, plus an offline check that every machine resource waits in Terraform's graph for the reservations of every zone. Not yet seen: a real refusal in one of three zones (that Terraform finishes the other reservations, makes nothing else, and names the zone in the error's address), the release and its confirmation, putting reservations back after a refused add, three brokers decommissioned at once, and the brokers' zones as Kubernetes actually places them.
+- **Every zone in an AWS install (0.1.12).** Checked by offline plans against a mocked AWS provider (each zone's subnets where its letter puts them, whatever the order) and the setup script against a stand-in for the `aws` CLI. Not yet seen: an install built with every zone of `us-east-1`; that EKS accepts the two host zones the setup picks (EKS does not run its control plane in every zone, and the install cannot tell which ahead of time: if the apply refuses a zone, set `host_zones` to two others); that adding a zone to `zones` later plans only that zone's two subnets and their route table links; and a three-zone cluster in zones the host does not use.
 - **Failing a broker on purpose.** Tested only against stand-ins. Not yet seen: that the deleted pod waits Pending on its cordoned machine rather than being placed elsewhere; that the operator does nothing about it (the chart's broker decommissioner and volume unbinder are off by default, and nothing here turns them on); and that uncordoning brings the broker back with its data.
 - **Rack awareness.** Checked only by rendering the 26.3.1 chart. Not yet seen: that each broker reports its node's zone as its rack (`rpk redpanda admin brokers list`, or `rpk cluster info`), and that deleting a cluster also removes the ClusterRole and binding the chart makes for it, `redpanda-cm-<name>-rack-awareness` (`kubectl get clusterrole,clusterrolebinding | grep cm-<name>`). They are the only things a cluster has outside its namespace.
 
@@ -441,6 +448,7 @@ For the owner; nothing here is run by the tests.
 8. Add three brokers. Confirm two brokers in each zone, then remove three and confirm one in each again, with three machines deleted, one per zone.
 9. Fail a broker and restore it. Confirm the broker table shows it not ready while its machine is cordoned, that clients carry on, and that it returns with its data.
 10. Force a refusal in one of three zones (for example a machine size that zone lacks, or a quota set too low there). Confirm the bring-up fails within seconds naming that zone, and that no reservation, node pool, Auto Scaling group or firewall rule of the cluster is left in any zone.
+11. On AWS, bring up a three-zone cluster in three zones that include neither host zone, and a one-zone cluster in the zone an OMB rig's workers are in. Then add a zone to `zones`, apply, and confirm the plan adds only that zone's subnets.
 
 ## Development
 

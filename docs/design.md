@@ -57,9 +57,8 @@ this assumption; it was not stated by them.)
     `topology.kubernetes.io/zone`, and the broker table shows that zone as "Zone (rack)".
   - **Step 2 (done, 2026-12-18): three zones.** What was built and decided:
     - *Definition.* `zones` is one named zone, `"any"`, or three different named zones; with three
-      the broker count is a multiple of 3. There is no "any three zones": three zones are the
-      install's three. Installs are capped at three zones (GCP 1 to 3, AWS 2 to 3, as EKS needs
-      two). A three-zone cluster is refused before it is saved if the install does not have three
+      the broker count is a multiple of 3. There is no "any three zones". (Step 2 made three zones
+      the install's three and capped installs at three; step 3 lifted both.) A three-zone cluster is refused before it is saved if the install does not have three
       zones, or on AWS lacks a subnet in one or does not offer the machine type in all three
       (`Cloud.three_zones`; an unreadable EC2 catalogue is not a reason to refuse). `GET /api/meta`
       gives `three_zones: {zones, reason}` for the form.
@@ -105,7 +104,24 @@ this assumption; it was not stated by them.)
       while a machine is held down.
     - *Placement* needed nothing new: one broker per machine (hard anti-affinity), the same number
       of machines in each zone, and as many brokers as machines, so every machine runs one broker.
-- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and
+  - **Step 3 (done, 2026-12-18): every zone in the install.** Asked for by the owner, so that an
+    install-time choice never keeps a benchmark out of a zone (for example the zone an OMB rig's
+    workers are in). What was built and decided:
+    - *No cap.* An install lists every zone it might need (GCP: any number; AWS: at least two).
+      A three-zone cluster is any three of them, ticked on the form; `Cloud.three_zones(settings,
+      zones, machine_type)` checks the three chosen (on AWS: a subnet in each, the type offered in
+      each). `GET /api/meta` gives `three_zones: {reason}` (why none can be made, if the install has
+      fewer than three) and `zone_problems: {zone: reason}` (on AWS, a listed zone with no subnet).
+    - *AWS subnets placed by zone letter*, not list position: `a` is the first eighth of the block,
+      `g` the seventh, the public subnets thirty-seconds of the last eighth. Adding, removing or
+      reordering zones never moves another zone's subnets, so the zone order is only "any zone"'s
+      preference. Zones ending past `g`, and Local and Wavelength Zones, are refused.
+    - *`host_zones`*, set once: the EKS control plane and system nodes use only these subnets, and
+      the NAT gateway sits in the first. Growing `zones` never touches the host cluster.
+    - *Setup* lists every standard zone of the region, VPC zones first, and picks the two host zones
+      from those that offer the host's node type.
+    - *Cost of the change:* an existing AWS install's subnets move, so it is rebuilt once.
+- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and
   possibly OCI are later, separate releases.
 - Network disks (Persistent Disk, Hyperdisk). A future requirement: the definition carries a
   storage-type field from the start, with one allowed value.

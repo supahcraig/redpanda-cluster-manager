@@ -43,7 +43,11 @@ else
     [ -n "$region" ] || stop "No region: the aws CLI has no default one. Run this with REGION=<region>, for example REGION=us-east-2."
   fi
 
-  # --- zones: where the host's nodes can run; the zones an existing VPC already uses come first ---
+  # --- zones: every zone of the region, so no later benchmark is kept out of one. The host's own two (its
+  # control plane and system nodes) must offer its node type; the zones an existing VPC already uses come first ---
+  all_zones="$(aws ec2 describe-availability-zones --region "$region" \
+    --filters Name=zone-type,Values=availability-zone Name=state,Values=available \
+    --query 'AvailabilityZones[].ZoneName' --output text)"
   offered="$(aws ec2 describe-instance-type-offerings --region "$region" --location-type availability-zone \
     --filters "Name=instance-type,Values=$SYSTEM_TYPE" --query 'InstanceTypeOfferings[].Location' --output text)"
   subnets=""
@@ -51,16 +55,21 @@ else
     --query 'Subnets[].[AvailabilityZone,CidrBlock]' --output text)"
 
   # --- the address block, and the settings file ---
-  chosen="$(VPC="$VPC" REGION="$region" CIDRS="$cidrs" OFFERED="$offered" SUBNETS="$subnets" python3 - <<'PY'
-import ipaddress, os, sys
+  chosen="$(VPC="$VPC" REGION="$region" CIDRS="$cidrs" ALL_ZONES="$all_zones" SYSTEM_TYPE="$SYSTEM_TYPE" OFFERED="$offered" SUBNETS="$subnets" python3 - <<'PY'
+import ipaddress, os, re, sys
 vpc, region = os.environ["VPC"], os.environ["REGION"]
-offered = sorted(os.environ["OFFERED"].split())
+quoted = lambda zones: "[" + ", ".join(f'"{z}"' for z in zones) + "]"
+# Only zones ending in a to g: each letter fixes where the subnets of the zone go: see terraform/aws/install/network.tf.
+every = sorted(z for z in os.environ["ALL_ZONES"].split() if re.fullmatch(re.escape(region) + "[a-g]", z))
+offered = set(os.environ["OFFERED"].split())
 used = [line.split() for line in os.environ["SUBNETS"].splitlines() if line.split()]
-in_use = sorted({zone for zone, _ in used if zone in offered})
-zones = (in_use + [z for z in offered if z not in in_use])[:3]
-if len(zones) < 2:
-    sys.exit(f"{region} has fewer than two zones this install can use ({', '.join(zones) or 'none'}); EKS needs two.")
-lines = [f'region = "{region}"', "zones = [" + ", ".join(f'"{z}"' for z in zones) + "]"]
+in_use = sorted({zone for zone, _ in used if zone in every})
+zones = in_use + [z for z in every if z not in in_use]          # "any zone" tries them in this order
+host = [z for z in zones if z in offered][:2]
+if len(host) < 2:
+    sys.exit(f"{region} has fewer than two zones that offer {os.environ.get('SYSTEM_TYPE', 'the host node type')} "
+             f"({', '.join(host) or 'none'}); EKS needs two.")
+lines = [f'region = "{region}"', f"zones = {quoted(zones)}", f"host_zones = {quoted(host)}"]
 if not vpc:
     lines.append("create_vpc = true")
 else:

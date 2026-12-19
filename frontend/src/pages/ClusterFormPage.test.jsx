@@ -63,10 +63,14 @@ test('derived values follow the choices', async () => {
   expect(derived).toHaveTextContent('1,470 Gi')
 })
 
-test('zone offers every zone and any zone, and says the region', async () => {
+const zoneBoxes = () => within(screen.getByRole('group', { name: 'Zones' })).getAllByRole('checkbox')
+const box = (name) => screen.getByRole('checkbox', { name: new RegExp(`^${name}`) })
+
+test('zones offer any zone and every zone of the install, and say the region', async () => {
   show()
-  await screen.findByLabelText('Zone')
-  expect(options('Zone')).toEqual(['Any zone in us-central1', 'us-central1-a', 'us-central1-c', 'Three zones (not on this install)'])
+  await screen.findByRole('group', { name: 'Zones' })
+  expect(zoneBoxes().map(b => b.parentElement.textContent.trim())).toEqual(['Any zone in us-central1', 'us-central1-a', 'us-central1-c'])
+  expect(box('Any zone')).toBeChecked()
 })
 
 test('submit posts the definition and opens the cluster', async () => {
@@ -77,7 +81,8 @@ test('submit posts the definition and opens the cluster', async () => {
   await userEvent.selectOptions(screen.getByLabelText('Local NVMe disks per broker'), '2')
   await userEvent.clear(screen.getByLabelText('Brokers'))
   await userEvent.type(screen.getByLabelText('Brokers'), '5')
-  await userEvent.selectOptions(screen.getByLabelText('Zone'), 'us-central1-c')
+  await userEvent.click(box('us-central1-c'))
+  expect(box('Any zone')).not.toBeChecked()
   await userEvent.click(screen.getByRole('button', { name: 'Add cluster property' }))
   await userEvent.type(screen.getByLabelText('cluster property 1 name'), 'default_topic_replications')
   await userEvent.type(screen.getByLabelText('cluster property 1 value'), '1')
@@ -134,7 +139,7 @@ test('editing loads the definition, locks the name and saves with PUT', async ()
   show('/clusters/3/edit')
   expect(await screen.findByLabelText('Name')).toBeDisabled()
   expect(screen.getByLabelText('Brokers')).toHaveValue(9)
-  expect(screen.getByLabelText('Zone')).toHaveValue('any')
+  expect(box('Any zone')).toBeChecked()
   expect(screen.getByLabelText('cluster property 1 name')).toHaveValue('default_topic_replications')
   expect(screen.getByLabelText('raw override 1 name')).toHaveValue('logging.logLevel')
   await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
@@ -151,41 +156,65 @@ test('only the submit button submits', async () => {
   }
 })
 
+const ZONES = ['us-central1-a', 'us-central1-b', 'us-central1-c', 'us-central1-f']
 const THREE = ['us-central1-a', 'us-central1-b', 'us-central1-c']
 
-test('three zones are offered as the install\'s three, and the broker count moves in threes', async () => {
-  api.getMeta.mockResolvedValue({ ...META, zones: THREE, three_zones: { zones: THREE, reason: null } })
+test('any three of the install\'s zones can be ticked, and the broker count moves in threes', async () => {
+  api.getMeta.mockResolvedValue({ ...META, zones: ZONES, three_zones: { reason: null }, zone_problems: {} })
   api.createCluster.mockResolvedValue({ id: 7 })
   show()
   await userEvent.type(await screen.findByLabelText('Name'), 't1')
-  expect(options('Zone')).toContain('Three zones (us-central1-a, us-central1-b, us-central1-c)')
   expect(screen.queryByTestId('cross-zone-note')).toBeNull()
   await userEvent.clear(screen.getByLabelText('Brokers'))
   await userEvent.type(screen.getByLabelText('Brokers'), '4')
-  await userEvent.selectOptions(screen.getByLabelText('Zone'), 'three')
+  await userEvent.click(box('us-central1-f'))
+  await userEvent.click(box('us-central1-b'))
+  expect(screen.getByRole('alert')).toHaveTextContent(/Two zones cannot be used/)
+  expect(screen.getByRole('button', { name: 'Save definition' })).toBeDisabled()
+  await userEvent.click(box('us-central1-c'))
+  expect(screen.queryByText(/Two zones cannot be used/)).toBeNull()
+  expect(box('us-central1-a')).toBeDisabled()                               // three are ticked: no fourth
   expect(screen.getByLabelText('Brokers')).toHaveValue(6)                  // rounded up to a multiple of 3
   expect(screen.getByLabelText('Brokers')).toHaveAttribute('step', '3')
   expect(screen.getByTestId('cross-zone-note')).toHaveTextContent(/billed per gigabyte.*replication multiplies/i)
   await userEvent.click(screen.getByRole('button', { name: 'Save definition' }))
   await waitFor(() => expect(api.createCluster).toHaveBeenCalled())
-  expect(api.createCluster.mock.calls[0][0]).toMatchObject({ zones: THREE, brokers: 6 })
+  // In the install's order, whatever order they were ticked in.
+  expect(api.createCluster.mock.calls[0][0]).toMatchObject({ zones: ['us-central1-b', 'us-central1-c', 'us-central1-f'], brokers: 6 })
 })
 
-test('three zones are shown disabled, with the reason, where the install cannot', async () => {
-  api.getMeta.mockResolvedValue({ ...META, three_zones: { zones: [], reason: 'this install has 2 zones (us-central1-a, us-central1-c); a three-zone cluster needs an install with three' } })
+test('unticking every zone goes back to any zone', async () => {
   show()
-  const zone = await screen.findByLabelText('Zone')
-  const three = within(zone).getByRole('option', { name: /Three zones/ })
-  expect(three).toBeDisabled()
+  await userEvent.click(await screen.findByRole('checkbox', { name: /^us-central1-a/ }))
+  await userEvent.click(box('us-central1-a'))
+  expect(box('Any zone')).toBeChecked()
+})
+
+test('a second zone cannot be ticked, with the reason, where the install cannot make three-zone clusters', async () => {
+  api.getMeta.mockResolvedValue({ ...META, three_zones: { reason: 'this install has 2 zones (us-central1-a, us-central1-c); a three-zone cluster needs an install with at least three' } })
+  show()
+  await userEvent.click(await screen.findByRole('checkbox', { name: /^us-central1-a/ }))
+  expect(box('us-central1-c')).toBeDisabled()
   expect(screen.getByText(/Three zones are not possible here: this install has 2 zones/)).toBeInTheDocument()
 })
 
+test('a zone no cluster can use is shown disabled, with the reason', async () => {
+  api.getMeta.mockResolvedValue({ ...META, zones: ZONES, three_zones: { reason: null },
+    zone_problems: { 'us-central1-f': 'this install has no private subnet in it' } })
+  show()
+  await screen.findByRole('group', { name: 'Zones' })
+  expect(box('us-central1-f')).toBeDisabled()
+  expect(box('us-central1-f').parentElement).toHaveTextContent('no private subnet')
+})
+
 test('editing a three-zone cluster keeps its three zones', async () => {
-  api.getMeta.mockResolvedValue({ ...META, zones: THREE, three_zones: { zones: THREE, reason: null } })
+  api.getMeta.mockResolvedValue({ ...META, zones: ZONES, three_zones: { reason: null } })
   api.getCluster.mockResolvedValue({ id: 3, definition: { name: 't3', machine_type: 'n2d-standard-16', brokers: 6, disks: 4,
     storage_type: 'local-nvme', zones: THREE, redpanda_version: 'v26.3.1', client_cidrs: [], cluster_properties: {}, overrides: {} },
     derived: { vcpus: 16, cores: 14, memory_gi: 48, raw_gb: 1500, pvc_gi: 1470 } })
   show('/clusters/3/edit')
-  expect(await screen.findByLabelText('Zone')).toHaveValue('three')
+  await screen.findByRole('group', { name: 'Zones' })
+  expect(THREE.every(z => box(z).checked)).toBe(true)
+  expect(box('us-central1-f')).not.toBeChecked()
   expect(screen.getByTestId('cross-zone-note')).toBeInTheDocument()
 })

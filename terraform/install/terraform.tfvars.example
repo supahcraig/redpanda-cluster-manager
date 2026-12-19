@@ -6,7 +6,8 @@ region     = "us-central1"
 # Zone of the host cluster's control plane and system nodes.
 zone = "us-central1-a"
 
-# Zones a Redpanda cluster may be placed in. "Any zone" tries them in this order.
+# Zones a Redpanda cluster may be placed in: list every zone of the region, since a zone costs nothing until a
+# cluster uses it. "Any zone" tries them in this order. A three-zone cluster uses any three of them.
 zones = ["us-central1-c", "us-central1-a", "us-central1-b", "us-central1-f"]
 
 # --- Network: choose one ---

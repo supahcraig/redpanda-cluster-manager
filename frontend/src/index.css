@@ -552,6 +552,32 @@ body {
   color: var(--color-text);
 }
 
+/* The zones of a cluster: "any", or one or three ticked. */
+.zone-picker {
+  border: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.zone-picker legend {
+  width: 100%;
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+.zone-choice {
+  font-size: 13px;
+  color: var(--color-text);
+  white-space: nowrap;
+}
+
+.zone-choice:has(input:disabled) {
+  color: var(--color-text-muted);
+}
+
 .form-hint {
   display: block;
   font-size: 11px;

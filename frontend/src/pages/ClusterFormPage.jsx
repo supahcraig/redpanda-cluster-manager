@@ -6,8 +6,8 @@ import { useMeta } from '../context/MetaContext.jsx'
 import { CROSS_ZONE_NOTE, awsBroker, capacity, sizeLabel, startingSize } from '../lib/format.js'
 import { flatToRows, nestedToRows, rowsToFlat, rowsToNested } from '../lib/kv.js'
 
-const THREE = 'three'     // the form's value for "the install's three zones"
-const EMPTY = { name: '', machineType: '', vcpus: 16, disks: 2, brokers: 3, zone: 'any', version: '', cidrs: '', cores: '', memory: '' }
+const ANY = 'any'          // the definition's zones for "the first zone that has the machines"
+const EMPTY = { name: '', machineType: '', vcpus: 16, disks: 2, brokers: 3, zones: [ANY], version: '', cidrs: '', cores: '', memory: '' }
 
 export default function ClusterFormPage() {
   const { id } = useParams()
@@ -28,7 +28,7 @@ export default function ClusterFormPage() {
       setForm({
         name: d.name, machineType: d.machine_type, vcpus: Number(d.machine_type.replace('n2d-standard-', '')) || 16,
         disks: d.disks, brokers: d.brokers,
-        zone: d.zones.length === 3 ? THREE : d.zones[0], version: d.redpanda_version, cidrs: d.client_cidrs.join(', '),
+        zones: d.zones, version: d.redpanda_version, cidrs: d.client_cidrs.join(', '),
         cores: d.cores ?? '', memory: d.memory_gi ?? '',
       })
       setProperties(flatToRows(d.cluster_properties))
@@ -66,14 +66,25 @@ export default function ClusterFormPage() {
     setForm(f => ({ ...f, vcpus, disks: counts.includes(f.disks) ? f.disks : counts[0] }))
   }
 
-  const threeZones = !meta?.three_zones?.reason && meta?.three_zones?.zones?.length === 3
-  const three = form.zone === THREE
+  // Zones: "any", or the zones ticked, which must be one or three. Never two.
+  const any = form.zones.includes(ANY)
+  const picked = any ? [] : form.zones
+  const three = picked.length === 3
+  const threeReason = meta?.three_zones?.reason
+  const zonesValid = any || picked.length === 1 || three
   const brokerStep = three ? 3 : 1
 
-  function setZone(zone) {
+  function setZones(zones) {
     // Three zones need a multiple of three brokers: round up to the next one.
-    setForm(f => ({ ...f, zone, brokers: zone === THREE ? Math.max(3, Math.ceil(Number(f.brokers) / 3) * 3) : f.brokers }))
+    setForm(f => ({ ...f, zones, brokers: zones.length === 3 ? Math.max(3, Math.ceil(Number(f.brokers) / 3) * 3) : f.brokers }))
   }
+  function toggleZone(zone, on) {
+    const next = on ? [...picked, zone] : picked.filter(z => z !== zone)
+    setZones(next.length ? meta.zones.filter(z => next.includes(z)) : [ANY])      // kept in the install's order
+  }
+  // A zone can be ticked unless three already are, or a second would need a third the install cannot give.
+  const zoneDisabled = (zone) => !!meta.zone_problems?.[zone] ||
+    (!picked.includes(zone) && (picked.length >= 3 || (picked.length >= 1 && !!threeReason)))
 
   async function submit(e) {
     e.preventDefault()
@@ -81,7 +92,7 @@ export default function ClusterFormPage() {
     setSaving(true)
     const definition = {
       name: form.name.trim(), machine_type: isAws ? form.machineType : `n2d-standard-${form.vcpus}`, brokers: Number(form.brokers),
-      ...(isAws ? {} : { disks: Number(form.disks) }), storage_type: 'local-nvme', zones: form.zone === THREE ? meta.three_zones.zones : [form.zone], redpanda_version: version,
+      ...(isAws ? {} : { disks: Number(form.disks) }), storage_type: 'local-nvme', zones: form.zones, redpanda_version: version,
       client_cidrs: form.cidrs.split(',').map(s => s.trim()).filter(Boolean),
       cluster_properties: rowsToFlat(properties), overrides: rowsToNested(overrides),
       cores: form.cores === '' ? null : Number(form.cores), memory_gi: form.memory === '' ? null : Number(form.memory),
@@ -131,21 +142,33 @@ export default function ClusterFormPage() {
                 pattern="[a-z]([a-z0-9\-]{0,18}[a-z0-9])?" placeholder="kafka-etl-a" />
               <div className="form-hint">Up to 20 lower-case letters, digits or hyphens. It cannot be changed later.</div>
             </div>
-            <div className="form-group flex-1">
-              <label className="form-label" htmlFor="zone">Zone</label>
-              <select className="form-select" id="zone" value={form.zone} onChange={e => setZone(e.target.value)}>
-                <option value="any">Any zone in {meta.region}</option>
-                {meta.zones.map(z => <option key={z} value={z}>{z}</option>)}
-                <option value={THREE} disabled={!threeZones}>
-                  Three zones ({threeZones ? meta.three_zones.zones.join(', ') : 'not on this install'})
-                </option>
-              </select>
-              <div className="form-hint">
-                Region {meta.region}. “Any zone” takes the first zone that has the machines; the cluster's page shows which.
-                {threeZones
-                  ? ' Three zones spread the brokers evenly over all three, with every zone reserved or none.'
-                  : ` Three zones are not possible here: ${meta.three_zones?.reason || 'this install does not say why'}.`}
+            <div className="form-group flex-1" style={{ flex: 2 }}>
+              <fieldset className="zone-picker" aria-describedby="zones-hint">
+                <legend className="form-label">Zones</legend>
+                <label className="zone-choice">
+                  <input type="checkbox" checked={any} onChange={e => setZones(e.target.checked ? [ANY] : [meta.zones[0]])} />
+                  {' '}Any zone in {meta.region}
+                </label>
+                {meta.zones.map(z => (
+                  <label key={z} className="zone-choice" title={meta.zone_problems?.[z] || undefined}>
+                    <input type="checkbox" checked={picked.includes(z)} disabled={zoneDisabled(z)}
+                      onChange={e => toggleZone(z, e.target.checked)} />
+                    {' '}{z}{meta.zone_problems?.[z] ? ` (${meta.zone_problems[z]})` : ''}
+                  </label>
+                ))}
+              </fieldset>
+              <div className="form-hint" id="zones-hint">
+                Region {meta.region}. Tick one zone or three, never two; or “Any zone”, which takes the first zone that
+                has the machines (the cluster's page shows which).
+                {threeReason
+                  ? ` Three zones are not possible here: ${threeReason}.`
+                  : ' Three zones spread the brokers evenly over all three, with every zone reserved or none.'}
               </div>
+              {picked.length === 2 && (
+                <div className="alert alert-warning mt-8" role="alert" style={{ marginBottom: 0 }}>
+                  Two zones cannot be used: a cluster is in one zone or three. Tick a third, or untick one.
+                </div>
+              )}
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="version">Redpanda version</label>
@@ -282,7 +305,7 @@ export default function ClusterFormPage() {
       </div>
 
       <div className="flex gap-8">
-        <button type="submit" className="btn btn-primary" disabled={saving || blocked}>Save definition</button>
+        <button type="submit" className="btn btn-primary" disabled={saving || blocked || !zonesValid}>Save definition</button>
         <button type="button" className="btn btn-ghost" onClick={() => navigate(id ? `/clusters/${id}` : '/')}>Cancel</button>
       </div>
     </form>

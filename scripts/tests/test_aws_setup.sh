@@ -19,6 +19,7 @@ case "$*" in
   *"ec2 describe-vpcs"*vpc-nowhere*) echo "InvalidVpcID.NotFound" >&2; exit 254;;
   *"ec2 describe-vpcs"*)           [ "$region" = us-east-1 ] && printf '%s\n' "${VPC_CIDRS:-10.0.0.0/16}" || { echo "InvalidVpcID.NotFound" >&2; exit 254; };;
   *"ec2 describe-subnets"*)        printf '%b' "${SUBNETS-us-east-1a\t10.0.0.0/24\nus-east-1a\t10.0.2.0/24\nus-east-1b\t10.0.1.0/24\nus-east-1b\t10.0.3.0/24\n}";;
+  *"describe-availability-zones"*) printf '%s\n' "${ZONES-${region}a ${region}b ${region}c ${region}d ${region}e ${region}f ${region}-bos-1a}" | tr ' ' '\t';;
   *"describe-instance-type-offerings"*) printf '%s\n' "${OFFERED-${region}a ${region}b ${region}c ${region}d}" | tr ' ' '\t';;
   *"ecr describe-repositories"*)   [ -n "${REPO_EXISTS:-}" ] || { echo "RepositoryNotFoundException" >&2; exit 254; };;
   *"ecr create-repository"*)       :;;
@@ -59,7 +60,9 @@ has "existing VPC: names the VPC" 'vpc_id = "vpc-0abc"' "$install"
 hasnt "existing VPC: does not create one" "create_vpc" "$install"
 has "existing VPC: picks a block clear of the VPC's subnets" 'cidr = "10.0.64.0/18"' "$install"
 has "existing VPC: lets the VPC's own range connect" 'default_client_cidrs = ["10.0.0.0/16"]' "$install"
-has "existing VPC: the zones the VPC already uses come first" 'zones = ["us-east-1a", "us-east-1b", "us-east-1c"]' "$install"
+has "existing VPC: every zone of the region, those the VPC already uses first" 'zones = ["us-east-1a", "us-east-1b", "us-east-1c", "us-east-1d", "us-east-1e", "us-east-1f"]' "$install"
+hasnt "existing VPC: no Local Zone" "bos" "$install"
+has "existing VPC: the host's two zones are ones the VPC already uses" 'host_zones = ["us-east-1a", "us-east-1b"]' "$install"
 has "says what it chose" "10.0.64.0/18" "$out"
 
 run VPC=vpc-0abc SUBNETS='us-east-1a\t10.0.0.0/18\nus-east-1b\t10.0.64.0/18\n'
@@ -82,7 +85,11 @@ formatted "own VPC"
 has "own VPC: the CLI's default region" 'region = "us-east-2"' "$install"
 has "own VPC: creates one" "create_vpc = true" "$install"
 hasnt "own VPC: no vpc_id" "vpc_id" "$install"
-has "own VPC: three zones of the region" 'zones = ["us-east-2a", "us-east-2b", "us-east-2c"]' "$install"
+has "own VPC: every zone of the region" 'zones = ["us-east-2a", "us-east-2b", "us-east-2c", "us-east-2d", "us-east-2e", "us-east-2f"]' "$install"
+has "own VPC: two host zones" 'host_zones = ["us-east-2a", "us-east-2b"]' "$install"
+run OFFERED="us-east-2c us-east-2e us-east-2f"
+has "the host's zones offer its node type" 'host_zones = ["us-east-2c", "us-east-2e"]' "$install"
+has "zones a host node cannot run in are still listed for brokers" '"us-east-2a"' "$install"
 
 run REGION=eu-west-1
 has "REGION= chooses the region" 'region = "eu-west-1"' "$install"

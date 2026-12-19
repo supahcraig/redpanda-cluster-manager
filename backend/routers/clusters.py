@@ -13,15 +13,25 @@ from config import get_settings
 from database import get_db
 from engine import Busy, NothingToRetry
 from models import BUSY_STATES, Cluster, Operation, Step
-from schemas import ClusterDefinition
+from clouds import get_cloud
+from operations import leaving_pods, uneven_removal, zones_spread
+from schemas import ANY_ZONE, ZONES_PER_SPREAD, ClusterDefinition
 
 router = APIRouter()
 
 
+def held_zones(c: Cluster):
+    return list(c.zones or [])
+
+
 def view(c: Cluster):
     defn = ClusterDefinition.stored(c.definition)
+    zones = held_zones(c)
     return {
-        "id": c.id, "name": c.name, "state": c.state, "kafka_nodeport": c.kafka_nodeport, "zone": c.zone,
+        "id": c.id, "name": c.name, "state": c.state, "kafka_nodeport": c.kafka_nodeport,
+        # zones: where the cluster's machines are, empty when it holds none. zone: kept for callers that read
+        # one; that zone for a one-zone cluster, null for a three-zone one.
+        "zones": zones, "zone": zones[0] if len(zones) == 1 else None,
         "definition": defn.model_dump(), "derived": defn.derived().as_dict(),
         "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat(),
     }
@@ -41,10 +51,17 @@ async def list_clusters(db: AsyncSession = Depends(get_db)):
 
 
 def check_zone(defn):
-    """A named zone must be one this install places clusters in."""
-    zones = get_settings().zone_list
-    if defn.zones[0] != "any" and defn.zones[0] not in zones:
-        raise HTTPException(422, f"zone {defn.zones[0]} is not one of this install's zones: {', '.join(zones)}")
+    """A named zone must be one this install places clusters in. Three zones must be the install's three, and
+    the install must be able to place this machine type in all of them: refused here, before anything is reserved."""
+    settings = get_settings()
+    zones = settings.zone_list
+    for zone in defn.zones:
+        if zone != ANY_ZONE and zone not in zones:
+            raise HTTPException(422, f"zone {zone} is not one of this install's zones: {', '.join(zones)}")
+    if len(defn.zones) == ZONES_PER_SPREAD:
+        reason = get_cloud().three_zones(settings, defn.machine_type)
+        if reason:
+            raise HTTPException(422, f"a three-zone cluster cannot be made here: {reason}")
 
 
 @router.post("/clusters", status_code=201)
@@ -135,12 +152,21 @@ async def bring_down(cluster_id: int, request: Request, db: AsyncSession = Depen
 SCALE_KINDS = ("add brokers", "remove broker")
 
 
+def spread(c):
+    """How many zones the cluster's brokers are spread over: they are added and removed that many at a time."""
+    return zones_spread(c.definition)
+
+
 class AddBrokers(BaseModel):
     count: int = Field(ge=1)
 
 
 class RemoveBroker(BaseModel):
     skip_drain: bool = False     # stop the broker without moving its data off first
+
+
+class FailBroker(BaseModel):
+    pod: str = Field(pattern=r"^redpanda-[0-9]+$")
 
 
 async def ready_to_scale(db, c):
@@ -156,10 +182,23 @@ async def ready_to_scale(db, c):
         raise HTTPException(409, f"the last {last.kind} did not finish. Press Retry to complete it first.")
 
 
+async def nothing_held_down(request, c):
+    status = await live_status(request, c)
+    if status.held_down:
+        raise HTTPException(409, f"{', '.join(status.held_down)} {'is' if len(status.held_down) == 1 else 'are'} "
+                                 "held down to fail a broker. Restore brokers first.")
+    return status
+
+
 @router.post("/clusters/{cluster_id}/brokers/add", status_code=202)
 async def add_brokers(cluster_id: int, body: AddBrokers, request: Request, db: AsyncSession = Depends(get_db)):
     c = await load(db, cluster_id)
     await ready_to_scale(db, c)
+    step = spread(c)
+    if body.count % step:
+        raise HTTPException(422, f"{c.name} is spread over {step} zones, so brokers are added {step} at a time, one "
+                                 f"in each zone: give a multiple of {step}")
+    await nothing_held_down(request, c)
     return op_view(await start(request, c, "add brokers", {"brokers": c.definition["brokers"] + body.count}))
 
 
@@ -168,13 +207,49 @@ async def remove_broker(cluster_id: int, body: RemoveBroker, request: Request, d
     """Remove the highest-numbered broker. By default its data is moved to the others first."""
     c = await load(db, cluster_id)
     await ready_to_scale(db, c)
-    brokers = c.definition["brokers"]
+    brokers, step = c.definition["brokers"], spread(c)
+    if step > 1:
+        if brokers <= step:
+            raise HTTPException(409, f"{c.name} has one broker in each of its {step} zones. Bring down stops them "
+                                     "and releases their machines.")
+        if body.skip_drain:
+            raise HTTPException(409, f"on a {step}-zone cluster the drain cannot be skipped: every partition has a "
+                                     "replica in each zone, and one may have all its replicas on the brokers that go. "
+                                     "To see a broker fail, use Fail broker.")
+        status = await nothing_held_down(request, c)
+        uneven = uneven_removal(status, leaving_pods(brokers, brokers - step))
+        if uneven:
+            raise HTTPException(409, uneven)
+        return op_view(await start(request, c, "remove broker", {"brokers": brokers - step, "skip_drain": False}))
     if brokers <= 1:
         raise HTTPException(409, f"{c.name} has one broker. Bring down stops it and releases its machine.")
     if body.skip_drain and brokers == 2:
         raise HTTPException(409, "with two brokers the drain cannot be skipped: stopping one first leaves the other "
                                  "without the majority it needs to remove it. Remove it with the drain.")
+    await nothing_held_down(request, c)
     return op_view(await start(request, c, "remove broker", {"brokers": brokers - 1, "skip_drain": body.skip_drain}))
+
+
+@router.post("/clusters/{cluster_id}/brokers/fail", status_code=202)
+async def fail_broker(cluster_id: int, body: FailBroker, request: Request, db: AsyncSession = Depends(get_db)):
+    """Stop one broker and keep it down, for failure testing. Its machine and reservation stay; Restore brings it back."""
+    c = await load(db, cluster_id)
+    if c.state != "running":
+        raise HTTPException(409, f"{c.name} is {c.state}; a broker can only be failed while it is running")
+    status = await live_status(request, c)
+    broker = next((b for b in status.brokers if b.pod == body.pod), None)
+    if broker is None or not broker.ready or not broker.node:
+        raise HTTPException(409, f"{body.pod} is not a running broker of {c.name}")
+    return op_view(await start(request, c, "fail broker", {"pod": body.pod}))
+
+
+@router.post("/clusters/{cluster_id}/brokers/restore", status_code=202)
+async def restore_brokers(cluster_id: int, request: Request, db: AsyncSession = Depends(get_db)):
+    """Bring back every broker failed on purpose."""
+    c = await load(db, cluster_id)
+    if c.state != "running":
+        raise HTTPException(409, f"{c.name} is {c.state}; brokers can only be restored while it is running")
+    return op_view(await start(request, c, "restore brokers"))
 
 
 @router.post("/clusters/{cluster_id}/retry", status_code=202)
@@ -217,11 +292,11 @@ async def cluster_status(cluster_id: int, request: Request, db: AsyncSession = D
     # A zone is recorded from the moment a reservation may exist there, and cleared when it is released.
     # The reservation bills whether or not its nodes ever came up, so it is reported with or without nodes.
     held = None
-    if c.state == "failed" and c.zone:
+    if c.state == "failed" and held_zones(c):
         last = (await db.execute(select(Operation).where(Operation.cluster_id == c.id)
                                  .order_by(Operation.id.desc()))).scalars().first()
         since = (last.finished_at or last.started_at) if last else c.updated_at
-        held = {"machines": status.brokers_total, "zone": c.zone, "since": since.isoformat()}
+        held = {"machines": status.brokers_total, "zones": held_zones(c), "since": since.isoformat()}
     return {**status.as_dict(), "held": held}
 
 
@@ -242,7 +317,8 @@ async def connection(cluster_id: int, request: Request, db: AsyncSession = Depen
         "port_forward": f"kubectl -n {ns} port-forward svc/{render.CONSOLE_NAME} 8080:{render.CONSOLE_TARGET_PORT}",
     }
     return {"console": console, "seed_brokers": kube.seed_brokers(status, c.kafka_nodeport), "scrape_targets": kube.scrape_targets(status),
-            "grafana_path": render.grafana_dashboard_url(grafana, c.name), "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name)}
+            "grafana_path": render.grafana_dashboard_url(grafana, c.name), "kafka_nodeport": c.kafka_nodeport, "namespace": render.namespace(c.name),
+            "zones": held_zones(c)}
 
 
 @router.get("/clusters/{cluster_id}/resource")

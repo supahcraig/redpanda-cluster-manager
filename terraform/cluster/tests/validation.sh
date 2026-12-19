@@ -14,6 +14,29 @@ cp "$HERE"/*.tf "$WORK"/ 2>/dev/null; rm -f "$WORK/backend.tf"
 terraform -chdir="$WORK" init -input=false >/dev/null 2>&1 || bad "terraform init"
 terraform -chdir="$WORK" validate >/dev/null 2>&1 && ok "validate" || bad "terraform validate"
 
+# --- every machine waits for every reservation ---
+# Terraform orders whole resources: an instance of one waits for all instances of what it depends on. So a path
+# in the graph from a resource to the reservations means none of it is created until every zone's reservation
+# exists, and a zone that refuses leaves only reservations behind.
+graph="$(terraform -chdir="$WORK" graph 2>/dev/null)"
+for r in google_container_node_pool.brokers google_compute_firewall.clients; do
+  if echo "$graph" | python3 -c '
+import re, sys
+edges = {}
+for a, b in re.findall(r"\"([^\"]+)\" -> \"([^\"]+)\"", sys.stdin.read()):
+    edges.setdefault(a, set()).add(b)
+start, goal, seen = sys.argv[1], sys.argv[2], set()
+todo = [start]
+while todo:
+    n = todo.pop()
+    if n == goal:
+        sys.exit(0)
+    if n not in seen:
+        seen.add(n)
+        todo.extend(edges.get(n, ()))
+sys.exit(1)' "$r" "google_compute_reservation.brokers"; then ok "$r waits for every zone's reservation"; else bad "$r does not wait for the reservations"; fi
+done
+
 GOOD=(-var project_id=p -var region=us-central1 -var 'zones=["us-central1-c"]' -var vpc_id=projects/p/global/networks/v
       -var host_cluster=host -var host_cluster_location=us-central1-a -var cluster_name=t1 -var node_service_account=nodes@p.iam.gserviceaccount.com
       -var machine_type=n2d-standard-16 -var broker_count=3 -var local_ssd_count=4 -var kafka_nodeport=31100

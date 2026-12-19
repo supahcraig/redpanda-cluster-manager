@@ -37,6 +37,13 @@ def _add_missing_columns(conn):
     have = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(operations)")}
     if "params" not in have:
         conn.exec_driver_sql("ALTER TABLE operations ADD COLUMN params JSON")
+    # 0.1.11: the one recorded zone became the list of zones held. Nothing is carried over: clusters made
+    # before it are deleted first (README, upgrade notes).
+    have = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(clusters)")}
+    if "zones" not in have:
+        conn.exec_driver_sql("ALTER TABLE clusters ADD COLUMN zones JSON")
+    if "zone" in have:
+        conn.exec_driver_sql("ALTER TABLE clusters DROP COLUMN zone")
 
 
 async def get_db():

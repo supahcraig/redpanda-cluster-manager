@@ -23,7 +23,9 @@ class Cluster(Base):
     definition: Mapped[dict] = mapped_column(JSON)
     state: Mapped[str] = mapped_column(String(16), default="defined")
     kafka_nodeport: Mapped[int] = mapped_column(Integer, unique=True)
-    zone: Mapped[str | None] = mapped_column(String(40), nullable=True)   # the zone actually secured
+    # The zones the cluster's machines are in: recorded before Terraform runs, so a retry returns to them, and
+    # emptied once everything there is released. One zone or three.
+    zones: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
 

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="470" viewBox="0 0 1280 470" role="img" aria-labelledby="title desc">
   <title id="title">What Bring up does</title>
-  <desc id="desc">Six steps: reserve capacity, create the machines, wait for the nodes, apply the Redpanda resource, the brokers start and set their rack to their node's zone, then Console. A zone without capacity refuses in seconds and nothing is made; any zone tries the next one.</desc>
+  <desc id="desc">Six steps: reserve capacity, create the machines, wait for the nodes, apply the Redpanda resource, the brokers start and set their rack to their node's zone, then Console. Every zone's reservation is made before any machine. A zone without capacity refuses in seconds and whatever was reserved is released; any zone tries the next one, and a three-zone cluster takes all three zones or none.</desc>
   <style>
     svg { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
     .bg      { fill: #ffffff; }
@@ -70,15 +70,15 @@
   </defs>
   <rect class="bg" x="0" y="0" width="1280" height="470" rx="16"/>
   <text class="t h" x="32" y="46" font-size="21">What Bring up does</text>
-  <text class="m" x="32" y="70" font-size="13">Capacity first: a zone that has none refuses within seconds, and nothing else is made.</text>
+  <text class="m" x="32" y="70" font-size="13">Capacity first, in every zone: a zone that has none refuses within seconds, and what was reserved is released.</text>
 
   <!-- Step 1: Reserve capacity -->
   <rect class="panel" x="32" y="104" width="184" height="172" rx="10"/>
   <circle class="badge" cx="56" cy="130" r="10"/>
   <text class="bg" x="56" y="134" font-size="12" font-weight="700" text-anchor="middle">1</text>
   <text class="t h" x="74" y="135" font-size="14">Reserve capacity</text>
-  <text class="m" x="48" y="168" font-size="12">a reservation in the zone,</text>
-  <text class="m" x="48" y="186" font-size="12">billed from now</text>
+  <text class="m" x="48" y="168" font-size="12">one in each zone, before</text>
+  <text class="m" x="48" y="186" font-size="12">any machine; billed from now</text>
   <rect class="cloud" x="48" y="226" width="152" height="30" rx="15"/>
   <text class="b h" x="124.0" y="246" font-size="12" text-anchor="middle">Terraform</text>
   <path class="ln" d="M218,134 L235,134" marker-end="url(#arr)"/>
@@ -139,10 +139,11 @@
 
   <!-- No capacity -->
   <rect class="warn" x="32" y="316" width="410" height="122" rx="10"/>
-  <text class="t h" x="48" y="342" font-size="14">No capacity in that zone?</text>
-  <text class="m" x="48" y="366" font-size="12.5">Refused within seconds, and nothing was made.</text>
-  <text class="m" x="48" y="385" font-size="12.5">Any zone: the next of the install's zones is tried.</text>
-  <text class="m" x="48" y="404" font-size="12.5">A named zone: the bring-up fails and names the zone.</text>
+  <text class="t h" x="48" y="342" font-size="14">No capacity in a zone?</text>
+  <text class="m" x="48" y="364" font-size="12.5">Refused within seconds; only reservations exist.</text>
+  <text class="m" x="48" y="382" font-size="12.5">Any zone: the next of the install's zones is tried.</text>
+  <text class="m" x="48" y="400" font-size="12.5">A named zone: fails and names the zone.</text>
+  <text class="m" x="48" y="418" font-size="12.5">Three zones: all three released, then it fails.</text>
   <path class="ln" d="M92,276 L92,314" marker-end="url(#arr)"/>
   <path class="ln dash" d="M162,314 L162,278" marker-end="url(#arr)"/>
   <text class="m" x="170" y="302" font-size="11.5">next zone</text>
@@ -150,7 +151,7 @@
   <!-- Recorded steps -->
   <rect class="panel" x="464" y="316" width="784" height="122" rx="10"/>
   <text class="t h" x="480" y="342" font-size="14">Every step is recorded and safe to run again</text>
-  <text class="m" x="480" y="366" font-size="12.5">A failure keeps what was made, and the page says what still bills. Retry continues from the step that failed.</text>
+  <text class="m" x="480" y="366" font-size="12.5">Reserving fails: what it made is released and confirmed gone. Later failures keep the machines; the page says what bills.</text>
   <text class="m" x="480" y="385" font-size="12.5">Bring down releases everything: the resource and its volumes, then the machines, reservation and client rule.</text>
   <text class="m" x="480" y="404" font-size="12.5">If the control plane restarts mid-step, the next run adopts what was made and releases a stale state lock.</text>
 </svg>

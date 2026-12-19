@@ -40,11 +40,9 @@ this assumption; it was not stated by them.)
 ## Non-goals (first version)
 
 - Machine families other than N2D standard.
-- Clusters spread over several zones (owner: a future phase). Each cluster is in one zone. The
-  definition stores its zones as a list with exactly one entry, so that phase extends the list
-  without changing saved definitions. The rule, which is fixed: a cluster is in **exactly one zone
-  or exactly three, never two**, and across three zones the brokers are **always spread evenly**,
-  so the broker count is a multiple of three. It is delivered in two steps.
+- Clusters spread over more than three zones, or over two. The rule, which is fixed: a cluster is
+  in **exactly one zone or exactly three, never two**, and across three zones the brokers are
+  **always spread evenly**, so the broker count is a multiple of three. It was delivered in two steps.
   - **Step 1 (done, 2026-12-18): the shape, still one zone.** Both per-cluster modules take
     `zones`, a list, and refuse anything but one or three entries, a broker count that does not
     divide evenly, and a zone outside the region. What is tied to a zone exists once per zone:
@@ -56,12 +54,58 @@ this assumption; it was not stated by them.)
     taint stay one per cluster and cover every zone. The backend passes the zone list (and on
     AWS a subnet per zone) everywhere, and deletes a removed broker's machine in its own node's
     zone. Rack awareness is on and owned by the tool: each broker's rack is its node's
-    `topology.kubernetes.io/zone`, and the broker table shows that zone as "Zone (rack)". The
-    validator still accepts one zone only, and the recorded zone is still one value.
-  - **Step 2: three zones.** Lifts the validator's limit; records the zones a cluster holds;
-    "any zone" for three zones; reserving in every zone or releasing everything; adding and
-    removing brokers three at a time.
-- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and
+    `topology.kubernetes.io/zone`, and the broker table shows that zone as "Zone (rack)".
+  - **Step 2 (done, 2026-12-18): three zones.** What was built and decided:
+    - *Definition.* `zones` is one named zone, `"any"`, or three different named zones; with three
+      the broker count is a multiple of 3. There is no "any three zones": three zones are the
+      install's three. Installs are capped at three zones (GCP 1 to 3, AWS 2 to 3, as EKS needs
+      two). A three-zone cluster is refused before it is saved if the install does not have three
+      zones, or on AWS lacks a subnet in one or does not offer the machine type in all three
+      (`Cloud.three_zones`; an unreadable EC2 catalogue is not a reason to refuse). `GET /api/meta`
+      gives `three_zones: {zones, reason}` for the form.
+    - *Recorded zones.* `Cluster.zones` (a JSON list) replaced `Cluster.zone`: recorded before
+      Terraform runs, emptied once everything there is released. The column was added and the old
+      one dropped in `database._add_missing_columns`; nothing is carried over, so clusters are
+      deleted before upgrading past 0.1.10.
+    - *Every zone or nothing.* Terraform already orders whole resources, and every machine
+      resource depends, directly or through the security group, on the reservation resource: so
+      every zone's reservation exists before any machine is asked for. Both modules' tests check
+      this in `terraform graph`, and the AWS Auto Scaling group now says it with `depends_on`. A
+      stockout's zones are read from the error's resource address. Decided with the owner: **any
+      failure of the reserve-and-create apply, on every cluster, releases what it made** (destroy,
+      then `TerraformRunner.leftovers`: adopt anything found under the cluster's names, list the
+      state), clears the recorded zones and fails naming the cause. The one exception is a
+      one-zone stockout, where nothing was made and "any zone" goes on to the next zone. A
+      shutdown of the control plane mid-run is not a failure: nothing is released, and a retry
+      returns to the same zones. If the release fails, the operation remembers it
+      (`params.releasing`), keeps the zones recorded and says what may still bill; a retry
+      finishes the release, then tries afresh, and Bring down also removes it. Failures after the
+      machines exist (nodes or brokers not ready) still keep what was made.
+    - *Adding.* A three-zone cluster adds in threes (the API refuses other counts). If the apply
+      fails only on reservations (a stockout, or a quota error on a reservation's address), the
+      reservations are put back by applying the old count, which changes no machine. If it failed
+      on the machines, nothing is shrunk back, because lowering a pool's size lets the cloud
+      choose which machine goes; Retry finishes the add. A failed put-back is remembered
+      (`params.restoring`) and finished by Retry.
+    - *Removing.* Decided with the owner: three at a time, one from each zone. The StatefulSet
+      always removes the highest-numbered pods, and with the chart's `podManagementPolicy:
+      Parallel` and soft zone spread the zone of each pod number after a bring-up is likely but not
+      certain to go round the zones (pods added later land on the only free machines, one per
+      zone, so they always do). So the API and the first step check that the three highest are one
+      per zone and refuse otherwise, with nothing changed. The three are decommissioned together;
+      skipping the drain is refused (with rack awareness every partition has a replica in each
+      zone, and one could have all three on the brokers that go). Each machine is deleted in its
+      own node's zone; with no zone label on a three-zone cluster it is not deleted at all.
+    - *Failing a broker on purpose*, asked for by the owner for failure testing, in place of
+      removing one broker from a three-zone cluster (which would leave it uneven, and GKE cannot
+      express 2/2/1 in one pool): cordon the broker's machine (only a node labelled for the
+      cluster) and delete its pod. The StatefulSet makes the pod again; its local volume pins it to
+      the cordoned machine, so it waits. Restore uncordons every held machine of the cluster. The
+      chart grants `nodes: patch` and `pods: delete` for this. Adding and removing are refused
+      while a machine is held down.
+    - *Placement* needed nothing new: one broker per machine (hard anti-affinity), the same number
+      of machines in each zone, and as many brokers as machines, so every machine runs one broker.
+- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and- Clouds other than GCP. The tool is installed once per cloud, as the OMB rig is; AWS, Azure and
   possibly OCI are later, separate releases.
 - Network disks (Persistent Disk, Hyperdisk). A future requirement: the definition carries a
   storage-type field from the start, with one allowed value.

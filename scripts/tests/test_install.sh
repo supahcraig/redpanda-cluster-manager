@@ -37,6 +37,10 @@ monitoring() { sed -n '/^resource "helm_release" "kube_prometheus_stack"/,/^}/p'
 grep -q 'if !startswith(lookup(s.tags, "Name", ""), "${var.name}-")' terraform/aws/install/checks.tf \
   && ok "aws/install: a second apply does not mistake its own subnets for someone else's" || bad "aws/install: the overlap check counts the install's own subnets"
 grep -q 'CM_CLOUD *= *"aws"' terraform/aws/platform/platform.tf && ok "aws/platform: tells the control plane it is on AWS" || bad "aws/platform: CM_CLOUD is not set"
+grep -q 'length(var.zones) <= 3' terraform/aws/install/variables.tf \
+  && ok "aws/install: at most three zones" || bad "aws/install: more than three zones are allowed"
+grep -A3 'resources: \["nodes"\]' charts/cluster-manager/templates/rbac.yaml | grep -q '"patch"' \
+  && ok "chart: nodes may be patched, to cordon a machine when a broker is failed on purpose" || bad "chart: no patch on nodes"
 grep -Eq 'recommended|latest' terraform/aws/install/eks.tf && bad "aws/install: an unpinned image or add-on version" || ok "aws/install: node image and add-ons are pinned"
 out="$(helm template cm charts/cluster-manager --namespace cluster-manager --set image=example.test/cluster-manager:0.1.0 2>&1)"
 hasnt_text() { case "$out" in *"$2"*) bad "$1 (found \"$2\")";; *) ok "$1";; esac; }
@@ -131,6 +135,8 @@ out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=["us-cen
 has "refuses a zone outside the region" "us-east1-b"
 out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=[]')"
 has "refuses an empty zone list" "zones"
+out="$(plan -var vpc_id=projects/p/global/networks/existing -var 'zones=["us-central1-a","us-central1-b","us-central1-c","us-central1-f"]')"
+has "refuses a fourth zone: a cluster is in one zone or the install's three" "1 to 3 different zones"
 
 # --- platform: the control plane image must be pinned ---
 grep -q 'latest' terraform/platform/variables.tf && ok "platform: has a check against latest" || bad "platform: no check against an unpinned image"

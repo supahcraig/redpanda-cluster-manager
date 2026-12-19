@@ -32,6 +32,7 @@ class ClusterStatus:
     brokers_total: int
     pvcs_pending: int
     brokers: list = field(default_factory=list)
+    held_down: list = field(default_factory=list)    # the cluster's machines cordoned to fail a broker on purpose
 
     def as_dict(self):
         return asdict(self)
@@ -77,6 +78,7 @@ def summarise(pods, pvcs, nodes, cluster, brokers_total):
         brokers_total=brokers_total,
         pvcs_pending=sum(1 for c in pvcs if c.get("status", {}).get("phase") == "Pending"),
         brokers=brokers,
+        held_down=sorted(name for name, n in mine.items() if n.get("spec", {}).get("unschedulable")),
     )
 
 
@@ -257,6 +259,19 @@ class Kube:
         """Names of the cluster's nodes in the host cluster, with or without a broker on them."""
         found = await _sync(self.core.list_node, label_selector=f"{POOL_LABEL}={cluster}")
         return [n.metadata.name for n in found.items]
+
+    async def cordon(self, cluster, node, on):
+        """Cordon or uncordon one of the cluster's own machines. Any other node is refused."""
+        found = self._plain(await _sync(self.core.read_node, node))
+        if found["metadata"].get("labels", {}).get(POOL_LABEL) != cluster:
+            raise RuntimeError(f"{node} is not a machine of {cluster}, so it is left alone")
+        await _sync(self.core.patch_node, node, {"spec": {"unschedulable": bool(on)}})
+
+    async def delete_pod(self, ns, pod):
+        """Delete one broker pod of the cluster's own namespace; its StatefulSet makes it again."""
+        if not await self._ours(ns):
+            raise RuntimeError(f"namespace {ns} does not exist")
+        await self._ignore_missing(self.core.delete_namespaced_pod, pod, ns)
 
     async def _claims(self, ns, pod):
         found = await self._ignore_missing(self.core.list_namespaced_persistent_volume_claim, ns)

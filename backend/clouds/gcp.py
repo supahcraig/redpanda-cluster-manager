@@ -52,6 +52,10 @@ class Gcp(Cloud):
             ids[FIREWALL] = f"projects/{project}/global/firewalls/cm-{name}-clients"
         return ids
 
+    def held_description(self, name, zones):
+        return (f"the reservation cm-{name}-brokers in {', '.join(zones)}, and any machines of node pool cm-{name}"
+                f" (gcloud compute reservations list --filter=name=cm-{name}-brokers)")
+
     async def delete_node(self, settings, zone, node, emit, provider_id=None):
         if self._deleter is None:
             from cloud import Cloud as InstanceGroups

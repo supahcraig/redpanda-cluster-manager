@@ -227,3 +227,34 @@ async def test_shutdown_interrupts_terraform_and_waits_for_it(stub):
         await asyncio.wait_for(task, 5)
     assert "interrupted" in (stub.dir / "calls").read_text()
     assert any("Interrupt received" in line for line in stub.lines)
+
+
+def reservation_error(zone, detail=STOCKOUT):
+    return json.dumps({"@level": "error", "@message": "Error", "type": "diagnostic", "diagnostic": {
+        "severity": "error", "summary": "Error creating Reservation", "detail": detail,
+        "address": f'google_compute_reservation.brokers["{zone}"]'}}) + "\n"
+
+
+async def test_a_stockout_names_the_zones_that_refused(stub):
+    stub.play("apply", reservation_error("us-central1-b") + reservation_error("us-central1-c"), rc=1)
+    with pytest.raises(Stockout) as e:
+        await stub.runner.apply("t1", FULL_VARS, stub.lines.append)
+    assert e.value.zones == ["us-central1-b", "us-central1-c"]
+
+
+async def test_an_error_only_on_reservations_says_no_machine_was_touched(stub):
+    stub.play("apply", reservation_error("us-central1-a", "Error 403: Quota 'N2D_CPUS' exceeded"), rc=1)
+    with pytest.raises(TerraformError) as e:
+        await stub.runner.apply("t1", FULL_VARS, stub.lines.append)
+    assert not isinstance(e.value, Stockout)
+    assert e.value.only_reservations("google_compute_reservation.brokers")
+    assert not TerraformError("x", ["google_container_node_pool.brokers"]).only_reservations("google_compute_reservation.brokers")
+    assert not TerraformError("x", [None]).only_reservations("google_compute_reservation.brokers")
+
+
+async def test_leftovers_lists_what_the_state_holds_after_adopting_less_checks_and_data(stub):
+    stub.play("state", "data.google_project.p\nterraform_data.preflight\ngoogle_compute_reservation.brokers[\"us-central1-a\"]\n")
+    stub.play("import", "Error: Cannot import non-existent remote object\n", rc=1)
+    left = await stub.runner.leftovers("t1", FULL_VARS, stub.lines.append)
+    assert left == ['google_compute_reservation.brokers["us-central1-a"]']
+    assert [a[0] for a in stub.args][0] == "init"

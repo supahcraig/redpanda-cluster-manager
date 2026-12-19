@@ -55,7 +55,7 @@ class Ctx:
     cluster_id: int
     definition: ClusterDefinition
     nodeport: int
-    zone: str | None
+    zones: list
     emit: Callable[[str], None]
     kube: object
     terraform: object
@@ -82,12 +82,12 @@ class Ctx:
             (await db.get(Cluster, self.cluster_id)).definition = definition.model_dump()
         await write(save, retry_s=self.write_retry_s)
 
-    async def save_zone(self, zone):
-        """Record the zone that was actually secured."""
-        self.zone = zone
+    async def save_zones(self, zones):
+        """Record the zones the cluster's machines are in, or may be in; [] once nothing is held there."""
+        self.zones = list(zones)
 
         async def save(db):
-            (await db.get(Cluster, self.cluster_id)).zone = zone
+            (await db.get(Cluster, self.cluster_id)).zones = list(zones)
         await write(save, retry_s=self.write_retry_s)
 
 
@@ -182,7 +182,7 @@ class Engine:
                 rows = (await db.execute(select(Step).where(Step.operation_id == op_id).order_by(Step.idx))).scalars().all()
                 todo = [(row.id, steps[row.idx]) for row in rows if row.status != "done"]
                 ctx = Ctx(cluster_id=cluster_id, definition=ClusterDefinition.stored(cluster.definition),
-                          nodeport=cluster.kafka_nodeport, zone=cluster.zone, emit=lambda line: None,
+                          nodeport=cluster.kafka_nodeport, zones=list(cluster.zones or []), emit=lambda line: None,
                           kube=self.kube, terraform=self.terraform, settings=self.settings,
                           write_retry_s=self.write_retry_s, operation_id=op_id, params=dict(op.params or {}),
                           cloud=self.cloud)

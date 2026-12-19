@@ -15,6 +15,29 @@ mkdir -p "$WORK/tests"; cp "$HERE"/tests/*.tftest.hcl "$WORK/tests/"
 terraform -chdir="$WORK" init -input=false >/dev/null 2>&1 || bad "terraform init"
 terraform -chdir="$WORK" validate >/dev/null 2>&1 && ok "validate" || bad "terraform validate"
 
+# --- every machine waits for every reservation ---
+# Terraform orders whole resources: an instance of one waits for all instances of what it depends on. So a path
+# in the graph from a resource to the reservations means none of it is created until every zone's reservation
+# exists, and a zone that refuses leaves only reservations behind.
+graph="$(terraform -chdir="$WORK" graph 2>/dev/null)"
+for r in aws_security_group.brokers aws_launch_template.brokers aws_autoscaling_group.brokers; do
+  if echo "$graph" | python3 -c '
+import re, sys
+edges = {}
+for a, b in re.findall(r"\"([^\"]+)\" -> \"([^\"]+)\"", sys.stdin.read()):
+    edges.setdefault(a, set()).add(b)
+start, goal, seen = sys.argv[1], sys.argv[2], set()
+todo = [start]
+while todo:
+    n = todo.pop()
+    if n == goal:
+        sys.exit(0)
+    if n not in seen:
+        seen.add(n)
+        todo.extend(edges.get(n, ()))
+sys.exit(1)' "$r" "aws_ec2_capacity_reservation.brokers"; then ok "$r waits for every zone's reservation"; else bad "$r does not wait for the reservations"; fi
+done
+
 out="$(terraform -chdir="$WORK" test -no-color 2>&1)"
 echo "$out" | grep -E '^ +run "' | sed 's/^ */     /'
 case "$out" in *"0 failed"*) ok "terraform test";; *) bad "terraform test: $out";; esac

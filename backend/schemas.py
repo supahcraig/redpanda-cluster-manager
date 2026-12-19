@@ -10,6 +10,8 @@ from clouds.base import DefinitionError
 
 NAME_RE = re.compile(r"^[a-z]([a-z0-9-]{0,18}[a-z0-9])?$")  # at most 20: node pools are cm-<name>, limit 40
 ANY_ZONE = "any"
+ZONES_PER_SPREAD = 3     # a cluster is in one zone or in three: never two
+ZONE_RULE = "a cluster is in exactly one zone, or exactly three different zones: give one zone, 'any', or three zones."
 
 
 class ClusterDefinition(BaseModel):
@@ -39,12 +41,15 @@ class ClusterDefinition(BaseModel):
     @field_validator("zones")
     @classmethod
     def _zones(cls, v):
-        if len(v) > 1:
-            raise ValueError("multi-zone clusters are not supported yet: give exactly one zone")
-        if len(v) != 1:
-            raise ValueError("give exactly one zone, or 'any'")
-        if v[0] != ANY_ZONE and not get_cloud().zone_re.match(v[0]):
-            raise ValueError(f"{v[0]!r} is not a zone name")
+        if v == [ANY_ZONE]:
+            return v
+        if len(v) not in (1, 3) or ANY_ZONE in v:
+            raise ValueError(ZONE_RULE)
+        if len(set(v)) != len(v):
+            raise ValueError(f"{ZONE_RULE} A zone is listed twice: {', '.join(v)}.")
+        for zone in v:
+            if not get_cloud().zone_re.match(zone):
+                raise ValueError(f"{zone!r} is not a zone name")
         return v
 
     @field_validator("client_cidrs")
@@ -56,6 +61,13 @@ class ClusterDefinition(BaseModel):
             except ValueError:
                 raise ValueError(f"{cidr} is not a CIDR range") from None
         return v
+
+    @model_validator(mode="after")
+    def _spread(self):
+        if len(self.zones) == ZONES_PER_SPREAD and self.brokers % ZONES_PER_SPREAD:
+            raise ValueError(f"{self.brokers} brokers cannot be spread evenly over three zones: "
+                             "the broker count must be a multiple of 3")
+        return self
 
     @model_validator(mode="after")
     def _shape(self):

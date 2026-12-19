@@ -144,17 +144,17 @@ async def test_done_state_none_removes_the_cluster_and_its_history(cid):
         assert (await db.execute(select(Step))).scalars().all() == []
 
 
-async def test_context_carries_the_definition_and_can_save_the_zone(cid):
+async def test_context_carries_the_definition_and_can_save_the_zones(cid):
     engine, seen = make_engine(), {}
 
     async def step(ctx):
         seen.update(name=ctx.definition.name, port=ctx.nodeport, kube=ctx.kube, tf=ctx.terraform)
-        await ctx.save_zone("us-central1-f")
+        await ctx.save_zones(["us-central1-f"])
     engine.register("bring up", lambda c: [StepDef("s", step)], "building", "running")
     await engine.wait((await engine.start(cid, "bring up")).id)
     assert seen["name"] == "t1" and seen["port"] == 31100 and seen["kube"] is engine.kube and seen["tf"] is engine.terraform
     async with database.SessionLocal() as db:
-        assert (await db.get(Cluster, cid)).zone == "us-central1-f"
+        assert (await db.get(Cluster, cid)).zones == ["us-central1-f"]
 
 
 # --- the database being briefly unavailable (first seen on a real install: "database is locked") ---

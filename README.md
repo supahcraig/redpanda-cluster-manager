@@ -2,11 +2,11 @@
 
 A web UI and control plane for self-managed Redpanda test clusters on GCP or AWS.
 
-You describe a cluster (machine size, broker count, local NVMe disks per broker, zone, Redpanda version, client ranges, cluster properties), bring it up next to others, see where it runs and how it is configured, and bring it down again. There are no predefined shapes.
+You describe a cluster (machine size, broker count, local NVMe disks per broker, one zone or three, Redpanda version, client ranges, cluster properties), bring it up next to others, see where it runs and how it is configured, and bring it down again. There are no predefined shapes.
 
 Brokers can be added to a running cluster and removed from it. Changing a running cluster's configuration is not built yet. The design is in `docs/design.md`.
 
-**What has run for real.** On GCP (2026-12-09 and 10): the install into an OMB VPC, bringing clusters up, an OMB benchmark against one with its metrics scraped, and Console. On AWS (2026-12-12 to 18): the install into an OMB VPC, the platform and UI, and a cluster brought up and down. Everything else has only run against stand-ins for Terraform and Kubernetes, adding and removing brokers included, and so has everything since 0.1.9 (zones as a list, rack awareness). See [Not yet verified](#not-yet-verified-on-a-real-cluster).
+**What has run for real.** On GCP (2026-12-09 and 10): the install into an OMB VPC, bringing clusters up, an OMB benchmark against one with its metrics scraped, and Console. On AWS (2026-12-12 to 18): the install into an OMB VPC, the platform and UI, and a cluster brought up and down. Everything else has only run against stand-ins for Terraform and Kubernetes, adding and removing brokers included, and so has everything since 0.1.9 (zones as a list, rack awareness, three-zone clusters, failing a broker on purpose). See [Not yet verified](#not-yet-verified-on-a-real-cluster).
 
 ## Contents
 
@@ -29,9 +29,10 @@ Brokers can be added to a running cluster and removed from it. Changing a runnin
 - **One host Kubernetes cluster per install** (GKE on GCP, EKS on AWS), in one region of one project or account. The control plane runs in it. Another region, project, account or cloud is another install.
 - **Each Redpanda cluster is a group of broker machines and a namespace of that host cluster.** The machines are a node pool on GCP and an Auto Scaling group per zone on AWS. They are labelled and tainted for that cluster alone, its namespace is `cm-<name>`, and it has its own Kafka NodePort. No cluster gets a Kubernetes cluster of its own, so a bring-up takes minutes, not the half hour a new GKE or EKS cluster takes.
 - **Machines come from Terraform, Redpanda from the operator.** For each cluster the control plane runs a small Terraform module (a capacity reservation per zone, the broker machines, a client firewall rule or security group), then writes a Redpanda resource that the Redpanda Operator carries out.
-- **Each broker's rack is its machine's zone.** Rack awareness is always on and set from the node's `topology.kubernetes.io/zone` label, with nothing to configure. A cluster is in one zone in this version, so every broker has the same rack; the broker table shows it as "Zone (rack)".
-- **Capacity is reserved first.** If a zone cannot supply the machines, the bring-up fails within seconds and nothing else is created. "Any zone" tries each configured zone in turn.
-- **A failure never gives capacity back by itself.** The cluster's page says what is held; a reservation bills from the moment it is created. Retry continues from the failed step, and Bring down releases everything.
+- **A cluster is in exactly one zone, or exactly three.** Never two. Across three zones the brokers are always spread evenly: the broker count is a multiple of 3, at creation and after every change, and the three zones are always the install's three (an install has at most three). There is no "any three zones".
+- **Each broker's rack is its machine's zone.** Rack awareness is always on and set from the node's `topology.kubernetes.io/zone` label, with nothing to configure. In a one-zone cluster every broker has the same rack; in a three-zone cluster Redpanda places each partition's replicas in different zones. The broker table shows it as "Zone (rack)".
+- **Capacity is reserved first, in every zone, before any machine.** If a zone cannot supply the machines, the bring-up fails within seconds. "Any zone" tries each configured zone in turn. A three-zone cluster takes all three zones or none: it never falls back to other zones or fewer.
+- **A failed bring-up leaves nothing behind and nothing billing.** If reserving or creating the machines fails for any reason, everything that attempt made is released and the release is confirmed before the operation fails. If the release itself fails, the error says exactly what may still exist and be billing; Retry finishes the release (then tries again), and Bring down removes it too. A failure after the machines exist (nodes or brokers not becoming ready) keeps them: the page says what is held, a reservation bills from the moment it is created, Retry continues from the failed step, and Bring down releases everything.
 - **A run that is cut off is repaired on the next one.** On shutdown the control plane lets Terraform finish the resource in hand. If the pod is killed outright, the next operation on that cluster releases the stale state lock and adopts any `cm-<name>` resource that was created but not recorded.
 
 What every cluster shares: the Kubernetes version, the operator version, the storage driver and the monitoring stack. Everything else is per cluster.
@@ -50,9 +51,9 @@ What an install is, and what each Redpanda cluster adds to it. The laptop runs t
 
 <p align="center"><img src="docs/images/architecture.svg" alt="An install: the laptop runs the install and platform steps once; the host cluster runs the control plane, the Redpanda Operator and shared services; each Redpanda cluster adds its own broker machines, namespace, a capacity reservation per zone and a state object." width="100%"></p>
 
-What **Bring up** does, step by step. Capacity is asked for first, so a zone that has none refuses within seconds and nothing else is made.
+What **Bring up** does, step by step. Capacity is asked for first, in every zone of the cluster before any machine, so a zone that has none refuses within seconds and whatever was reserved is released.
 
-<p align="center"><img src="docs/images/bring-up.svg" alt="Bring up in six steps: reserve capacity, create machines, wait for nodes, apply the Redpanda resource, brokers start and set their rack to their zone, start Console. A zone with no capacity refuses in seconds and any zone tries the next." width="100%"></p>
+<p align="center"><img src="docs/images/bring-up.svg" alt="Bring up in six steps: reserve capacity, create machines, wait for nodes, apply the Redpanda resource, brokers start and set their rack to their zone, start Console. A zone with no capacity refuses in seconds and what was reserved is released; any zone tries the next, and a three-zone cluster takes all three zones or none." width="100%"></p>
 
 Who connects to what, once a cluster is up:
 
@@ -65,6 +66,7 @@ The cluster manager builds clusters; an OMB rig (`omb-k8s`) can benchmark them. 
 - **Same VPC: OMB first.** To share OMB's VPC, the VPC must exist before this is installed: set `vpc_id` on GCP, or `VPC=` on AWS. Put OMB's node and pod ranges in `reserved_cidrs` and `default_client_cidrs` (on AWS the setup does the equivalent). Moving an install to another VPC means reinstalling.
 - **Client ranges decide who connects.** Each cluster's client ranges are pre-filled from `default_client_cidrs`, and they are what its firewall rule or security group admits. Sharing a VPC is not enough on its own.
 - **What OMB needs is on the cluster's page**, under Connection: the seed brokers (plaintext, no SASL) and the metrics scrape targets (broker pod IPs, which change at each bring-up). Or let OMB read them itself, as an API caller (below).
+- **Read `zones`, not `zone`.** Each cluster in `GET /api/clusters`, and `GET /api/clusters/{id}/connection`, has `zones`: the zones the cluster's machines are in, empty while it holds none. `zone` is kept for callers that read it: the zone of a one-zone cluster, and `null` for a three-zone one.
 - **Remove this install before OMB.** OMB cannot delete its VPC while this install's subnets and NAT are in it.
 
 ### Letting another tool call the API
@@ -123,7 +125,7 @@ cp terraform/install/terraform.tfvars.example terraform/install/terraform.tfvars
 |---|---|
 | `project_id`, `region` | The project and the one region this install manages |
 | `zone` | Zone of the host cluster's control plane and system nodes |
-| `zones` | Zones a Redpanda cluster may go in; "any zone" tries them in this order |
+| `zones` | One to three zones a Redpanda cluster may go in; "any zone" tries them in this order. With three, a cluster can be spread over all three |
 | `create_vpc = true` | A VPC of its own. Or remove it and set the three below |
 | `vpc_id` | An existing VPC, for example the OMB rig's |
 | `reserved_cidrs` | Ranges already used in that VPC, which the new ranges must avoid |
@@ -199,18 +201,19 @@ Then open http://localhost:8650. Grafana is reached the same way: `-n monitoring
 | Action | What it does |
 |---|---|
 | **New cluster** | Saves a definition. Nothing is created and nothing bills. |
-| **Bring up** | Reserves the machines, creates them and the client firewall rule (on AWS, security group), creates the namespace, applies the Redpanda resource and waits for the brokers. |
+| **Bring up** | Reserves the machines in every zone of the cluster, creates them and the client firewall rule (on AWS, security group), creates the namespace, applies the Redpanda resource and waits for the brokers. If reserving or creating the machines fails, what it made is released. |
 | **Retry** | After a failure, continues from the step that failed. |
 | **Bring down** | Deletes the Redpanda resource and its volumes, then the machines, reservation and client rule. All data is lost. The definition is kept, so it can be brought up again. |
 | **Delete** | Brings the cluster down if it was ever built, then removes its namespace and definition. |
-| **Add brokers** | On a running cluster: reserves and adds the machines, then raises the broker count. |
-| **Remove a broker** | On a running cluster: removes the highest-numbered broker and deletes its machine. |
+| **Add brokers** | On a running cluster: reserves and adds the machines, then raises the broker count. Three at a time on a three-zone cluster, one in each zone. |
+| **Remove a broker** | On a running cluster: removes the highest-numbered broker and deletes its machine. Three at a time on a three-zone cluster, one from each zone. |
+| **Fail** (on a broker's row) | Stops that broker and keeps it down, for failure testing. Nothing is released. **Restore brokers** brings it back with its data. |
 
 ### Adding and removing brokers
 
 Both are in the **Brokers** card of a running cluster's page. The cluster stays up throughout. If either fails, the cluster is left running, the page says what happened, and **Retry** continues from the step that failed.
 
-**Add brokers.** Type how many and press **Add brokers**. The extra machines are reserved in the cluster's own zone and bill from the moment they are secured. If the zone has none, the operation fails within seconds and nothing is changed. Redpanda then spreads existing data onto the new brokers by itself.
+**Add brokers.** Type how many and press **Add brokers**. The extra machines are reserved in the cluster's own zones and bill from the moment they are secured. If a zone has none, the operation fails within seconds and nothing is changed: on a three-zone cluster, the zones that did grow their reservations are put back to the size they had. Redpanda then spreads existing data onto the new brokers by itself.
 
 **Remove a broker.** One at a time, and always the highest-numbered (`redpanda-2` before `redpanda-1`): that is the one Kubernetes removes, and it cannot be chosen. The steps:
 
@@ -224,6 +227,14 @@ A drain that moves nothing for 15 minutes is reported as stuck. Nothing has been
 
 The last broker cannot be removed; **Bring down** does that.
 
+**On a three-zone cluster** brokers are added three at a time, one in each zone, and removed three at a time, one from each, so the spread stays even. Removal takes the three highest-numbered brokers, drains them together, and deletes each one's machine in its own zone. It is refused, with nothing changed, if those three are not one in each zone: the pods are placed by Kubernetes, and a cluster's first brokers are usually, but not always, numbered round the zones (brokers added later always are). It is always drained: with one replica of each partition in each zone, a partition can have all its replicas on the three that go. One broker per zone is the smallest a three-zone cluster can be.
+
+**Traffic between zones is billed per gigabyte**, and replication multiplies it: each message produced is copied to brokers in the other zones, and consumers may read across zones too. Under load a three-zone cluster costs more than its machines.
+
+### Failing a broker on purpose
+
+To see how clients and the cluster behave when a broker is lost, press **Fail** on that broker's row. Its machine is cordoned and its pod deleted. Kubernetes makes the pod again, but the pod's volume is on that machine's local disks, so it waits, not running, until the machine is uncordoned. Nothing is released and nothing about the cluster's definition changes: the machine, its reservation, the broker's data and the even spread all stay. Several brokers can be failed, one after another (on a three-zone cluster, all of a zone's brokers fail that zone). **Restore brokers** uncordons them and waits until every broker is ready again. Brokers cannot be added or removed while any is failed.
+
 ### rpk from the page
 
 A running cluster's page has an **rpk** card: a command line that runs `rpk` inside one of the cluster's brokers, where it is already connected. Nothing needs installing or configuring on your machine. Type what follows `rpk` (for example `topic create orders -p 3`); there are one-click buttons for common commands, and the up arrow recalls earlier ones. Each command is cut off after 30 seconds, so commands that wait for input or run until interrupted cannot finish there.
@@ -236,7 +247,7 @@ Every cluster gets its own Redpanda Console at bring-up, and the page links to i
 - **Without**, Console stays inside the cluster and the page shows the port-forward command for it.
 - Console has no login of its own.
 
-The cluster's page shows its region and zone, each broker's zone (which is also its rack), the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
+The cluster's page shows its region and zones, each broker's zone (which is also its rack), the storage layout, the connection values, the Redpanda resource in use, and the log of every operation.
 
 To change anything else about a cluster (machine size, disks, version, properties): bring it down, edit the definition, bring it up.
 
@@ -377,16 +388,19 @@ The same thing by hand, in order. `REGION` is the install's region (`terraform -
 
 ## Upgrade notes
 
+- **Past 0.1.10: delete every cluster before upgrading.** A cluster now records the list of zones it holds in place of one zone, and nothing is carried over: a cluster made by 0.1.10 would lose the zone its machines are in.
+- **An install has at most three zones.** On GCP, an install whose `zones` lists four or more is refused at its next apply: keep three (the three a three-zone cluster will use). The AWS setup has only ever chosen three.
+- **The control plane may now cordon nodes and delete pods**, for failing a broker on purpose. Applying the platform step (`make deploy`) grants it; it cordons only a cluster's own machines, checked by label first.
 - **0.1.10 and later show their own version** at the foot of the UI's menu. 0.1.9 and earlier show none.
 - **Past 0.1.9: delete every cluster before upgrading**, on either cloud. A cluster's Terraform now takes a list of zones, with a reservation (and on AWS a launch template and Auto Scaling group) per zone, so a cluster made by 0.1.9 or earlier cannot be carried over.
 
 ## Limits of this version
 
 - GCP or AWS, one per install. On GCP `n2d-standard` machines only; on AWS the families on the Machine families page. Local NVMe only, striped into one XFS volume per broker.
-- One zone per cluster. Brokers of one cluster cannot be spread over zones yet.
+- One zone or three per cluster, never two; with three, the install's three and an equal number of brokers in each.
 - Plaintext Kafka with no authentication, and no login on the UI.
 - Apart from its broker count, a running cluster cannot be changed.
-- A broker to remove cannot be chosen: it is always the highest-numbered.
+- A broker to remove cannot be chosen: it is always the highest-numbered (on a three-zone cluster, the three highest, and only if they are one per zone).
 - One install per project (or account) and region; every cluster uses the install's credentials.
 
 ## Not yet verified on a real cluster
@@ -409,6 +423,8 @@ The first real install is where these are settled; correct this list as they are
 - **Adding and removing brokers.** Nothing here has run on a real cluster. What was checked without one: that the pinned Google provider resizes a reservation and a node pool in place (a plan against a made-up state, in `terraform/cluster/tests/validation.sh`); the admin API paths and the `rpk cluster partitions unsafe-recover` flags, against Redpanda's reference for 26.3; and `gcloud`'s description of deleting a named instance from an instance group. What is not: that the control plane pod can reach a broker's admin port (9644) on its pod address; that draining completes at replication factor 1; that a stopped broker is removed by decommission plus `unsafe-recover`; that the leftover volume claim is named `<something>-redpanda-<n>`; that `roles/compute.instanceAdmin.v1` allows `instanceGroupManagers.deleteInstances`; and that the node pool and Terraform agree afterwards. A failure in any of these shows as a failed step with the API's message, and the cluster keeps running.
 - **The teardown above**, in particular that the state bucket needs emptying and that the command given empties it.
 - **Zones as a list (since 0.1.9).** Every cluster module now makes its reservation, and on AWS its launch template and Auto Scaling group, once per zone. Checked by offline plans and a mocked AWS provider; not yet applied. On the first bring-up: on GCP, that the one-zone pool consumes its reservation (its in-use count reaches the broker count); on AWS, that the reservation and group are named `cm-<name>-<zone>-brokers` and `cm-<name>-<zone>` and instances land in the reservation.
+- **Three-zone clusters (0.1.11).** Tested only against stand-ins for Terraform and Kubernetes, plus an offline check that every machine resource waits in Terraform's graph for the reservations of every zone. Not yet seen: a real refusal in one of three zones (that Terraform finishes the other reservations, makes nothing else, and names the zone in the error's address), the release and its confirmation, putting reservations back after a refused add, three brokers decommissioned at once, and the brokers' zones as Kubernetes actually places them.
+- **Failing a broker on purpose.** Tested only against stand-ins. Not yet seen: that the deleted pod waits Pending on its cordoned machine rather than being placed elsewhere; that the operator does nothing about it (the chart's broker decommissioner and volume unbinder are off by default, and nothing here turns them on); and that uncordoning brings the broker back with its data.
 - **Rack awareness.** Checked only by rendering the 26.3.1 chart. Not yet seen: that each broker reports its node's zone as its rack (`rpk redpanda admin brokers list`, or `rpk cluster info`), and that deleting a cluster also removes the ClusterRole and binding the chart makes for it, `redpanda-cm-<name>-rack-awareness` (`kubectl get clusterrole,clusterrolebinding | grep cm-<name>`). They are the only things a cluster has outside its namespace.
 
 ## End-to-end checklist
@@ -421,6 +437,10 @@ For the owner; nothing here is run by the tests.
 4. Define a cluster the zone cannot supply (for example 24 disks on many large machines in a named zone). Confirm it fails within seconds, names the zone, and leaves no `cm-<name>` node pool, reservation or firewall rule.
 5. Start a bring-up and delete the control plane pod mid-build. Confirm the cluster shows as failed with "control plane restarted", and that Retry finishes it.
 6. Bring both down, then delete them. Confirm the three `gcloud` lists in [Tear it down](#tear-it-down) show nothing of theirs.
+7. Bring up a 3-broker cluster in three zones. Confirm: three racks reported, one per zone (`rpk cluster info`, or the broker table's "Zone (rack)"); one broker in each zone; a reservation in each zone, each with an in-use count of 1 (GCP) or one instance in each zone's reservation and group (AWS).
+8. Add three brokers. Confirm two brokers in each zone, then remove three and confirm one in each again, with three machines deleted, one per zone.
+9. Fail a broker and restore it. Confirm the broker table shows it not ready while its machine is cordoned, that clients carry on, and that it returns with its data.
+10. Force a refusal in one of three zones (for example a machine size that zone lacks, or a quota set too low there). Confirm the bring-up fails within seconds naming that zone, and that no reservation, node pool, Auto Scaling group or firewall rule of the cluster is left in any zone.
 
 ## Development
 
@@ -430,7 +450,7 @@ make test         # backend tests, chart-render check, Terraform checks, UI test
 
 `make test` needs everything [Try it without a cloud](#try-it-without-a-cloud) needs, plus Terraform 1.7 and Helm with the `redpanda` chart repository added. It touches no cloud.
 
-- `backend/`: FastAPI. `engine.py` runs operations as recorded, repeatable steps; `operations.py` says what bring up, bring down, delete and adding and removing brokers do; `terraform_runner.py` and `kube.py` are the only code that touches Terraform and Kubernetes, and `fakes.py` stands in for both. `render.py` builds each cluster's Redpanda resource from `templates/redpanda.yaml` and owns the fields an override cannot change.
+- `backend/`: FastAPI. `engine.py` runs operations as recorded, repeatable steps; `operations.py` says what bring up, bring down, delete, adding and removing brokers, and failing and restoring them do; `terraform_runner.py` and `kube.py` are the only code that touches Terraform and Kubernetes, and `fakes.py` stands in for both. `render.py` builds each cluster's Redpanda resource from `templates/redpanda.yaml` and owns the fields an override cannot change.
 - `backend/clouds/`: everything that differs by cloud (`gcp.py`, `aws.py`, behind `base.py`): machine types, the cluster module's variables, state backend, stockout words, adopting what a cut-off run left, deleting one machine. Nothing else in the backend names a cloud.
 - `frontend/`: React (Vite). The stylesheet and layout are copied from the OMB UI.
 - `terraform/cluster/` and `terraform/aws/cluster/`: the per-cluster module the control plane runs, per cloud. Their offline checks are `tests/validation.sh` in each; the AWS one runs `terraform test` against a mocked provider.

@@ -4,38 +4,71 @@ import asyncio
 from terraform_runner import Stockout, TerraformError
 
 
+RESERVATION = "google_compute_reservation.brokers"
+
+
 class FakeTerraform:
-    def __init__(self, stockout_zones=(), fail=None, delay_s=0):
+    """Reservations are made zone by zone, before anything else, as the modules make them: a zone that refuses
+    leaves the other zones' reservations made (or grown) and nothing else.
+
+    stockout_zones: zones whose reservation is refused, when made or grown.
+    fail: any apply fails with this text once the reservations are made; fail_address is the resource it names.
+    destroy_fail: destroy fails with this text. leave_behind: what leftovers() still finds after a destroy.
+    """
+
+    def __init__(self, stockout_zones=(), fail=None, delay_s=0, fail_address=None, destroy_fail=None, leave_behind=()):
         self.stockout_zones, self.fail, self.delay_s = set(stockout_zones), fail, delay_s
+        self.fail_address, self.destroy_fail, self.leave_behind = fail_address, destroy_fail, list(leave_behind)
         self.calls, self.held, self.zones, self.counts = [], {}, {}, {}
+        self.reserved = {}       # cluster -> {zone: machines reserved there}
+        self.stopping = False
         self.kube = None    # set with FakeKube.terraform for local runs, so resized pools show up as nodes
 
     async def apply(self, cluster, variables, emit):
         self.calls.append(("apply", cluster, dict(variables)))
         zones = list(variables["zones"])
+        each = variables["broker_count"] // len(zones)
+        reserved = self.reserved.setdefault(cluster, {})
         for zone in zones:
-            emit(f'google_compute_reservation.brokers["{zone}"]: Creating...')
+            emit(f'{RESERVATION}["{zone}"]: Creating...')
         await asyncio.sleep(self.delay_s)
+        refused = [z for z in zones if z in self.stockout_zones and reserved.get(z, 0) < each]
         for zone in zones:
-            if zone in self.stockout_zones:
-                raise Stockout(f"The zone '{zone}' does not have enough resources available to fulfill the request. "
-                               "(ZONE_RESOURCE_POOL_EXHAUSTED)")
+            if zone not in refused:
+                reserved[zone] = each
+        if refused:
+            raise Stockout(" ".join(f"The zone '{z}' does not have enough resources available to fulfill the request. "
+                                    "(ZONE_RESOURCE_POOL_EXHAUSTED)" for z in refused),
+                           [f'{RESERVATION}["{z}"]' for z in refused], refused)
         if self.fail:
             self.held[cluster] = {"reservation"}
-            raise TerraformError(self.fail)
+            raise TerraformError(self.fail, [self.fail_address])
         self.held[cluster] = {"reservation", "node_pool", "firewall"}
         self.zones[cluster] = zones
         self.counts[cluster] = variables["broker_count"]
         if self.kube is not None:
             self.kube.nodes_made(cluster, variables["broker_count"])
         emit(f"Apply complete! Resources: {3 + len(zones)} added, 0 changed, 0 destroyed.")
-        return {"zones": zones, "node_pool": f"cm-{cluster}", "brokers_per_zone": variables["broker_count"] // len(zones),
+        return {"zones": zones, "node_pool": f"cm-{cluster}", "brokers_per_zone": each,
                 "reservations": {zone: f"cm-{cluster}-brokers" for zone in zones}}
 
     async def destroy(self, cluster, variables, emit):
         self.calls.append(("destroy", cluster, dict(variables)))
+        if self.destroy_fail:
+            raise TerraformError(self.destroy_fail)
         self.held.pop(cluster, None)
+        self.reserved.pop(cluster, None)
         emit("Destroy complete!")
+
+    async def leftovers(self, cluster, variables, emit):
+        self.calls.append(("leftovers", cluster, dict(variables)))
+        found = [f'{RESERVATION}["{z}"]' for z in sorted(self.reserved.get(cluster, {}))]
+        if "node_pool" in self.held.get(cluster, ()):
+            found.append("google_container_node_pool.brokers")
+        return found + self.leave_behind
+
+    def reserved_in(self, cluster):
+        return dict(self.reserved.get(cluster, {}))
 
     async def forget(self, cluster):
         self.calls.append(("forget", cluster, {}))
@@ -54,6 +87,7 @@ class FakeKube:
         # stays a member until it is decommissioned.
         self.members, self.spare_nodes, self._seq, self.departed = {}, {}, {}, {}
         self.drain_polls, self.drain_stuck = 2, False
+        self._down = {}     # (cluster, pod) -> the cordoned machine its deleted pod waits for
 
     async def apply_api_service(self, ns, service):
         self.calls.append(("apply_api_service", ns))
@@ -115,10 +149,12 @@ class FakeKube:
             self.spare_nodes.setdefault(cluster, set()).add(gone.node)
             self.departed.get(ns, set()).discard(gone.pod)     # a later pod of this name is a new broker
         del status.brokers[replicas:]
-        zone = status.brokers[0].zone if status.brokers else "us-central1-c"
+        zones = (self.terraform.zones.get(cluster) if self.terraform else None) or \
+            [status.brokers[0].zone if status.brokers else "us-central1-c"]
         for i in range(len(status.brokers), replicas):
             n = self._seq[cluster] = self._seq.get(cluster, 100) + 1
-            status.brokers.append(BrokerInfo(f"redpanda-{i}", True, f"gke-cm-{cluster}-{n}", f"10.2.0.{n}", f"10.72.{n}.5", zone))
+            status.brokers.append(BrokerInfo(f"redpanda-{i}", True, f"gke-cm-{cluster}-{n}", f"10.2.0.{n}", f"10.72.{n}.5",
+                                             zones[i % len(zones)]))
         status.nodes_ready = status.brokers_ready = status.brokers_total = len(status.brokers)
 
     def _members(self, ns):
@@ -162,7 +198,36 @@ class FakeKube:
 
     async def nodes(self, cluster):
         status = self.statuses.get(f"cm-{cluster}")
-        return [b.node for b in (status.brokers if status else [])] + sorted(self.spare_nodes.get(cluster, ()))
+        down = [n for (c, _), n in self._down.items() if c == cluster]
+        return [b.node for b in (status.brokers if status else []) if b.node] + down + sorted(self.spare_nodes.get(cluster, ()))
+
+    async def cordon(self, cluster, node, on):
+        self.calls.append(("cordon", cluster, node, on))
+        status = self.statuses.get(f"cm-{cluster}")
+        if node not in await self.nodes(cluster):
+            raise RuntimeError(f"{node} is not a machine of {cluster}, so it is left alone")
+        if status is None:
+            return
+        held = set(status.held_down)
+        held.add(node) if on else held.discard(node)
+        status.held_down = sorted(held)
+        if not on:                                 # a broker waiting for this machine starts again
+            for b in status.brokers:
+                if self._down.get((cluster, b.pod)) == node:
+                    b.node, b.ready = node, True
+                    del self._down[(cluster, b.pod)]
+            status.brokers_ready = sum(1 for b in status.brokers if b.ready)
+
+    async def delete_pod(self, ns, pod):
+        """The pod is made again but, its machine cordoned, waits Pending with no node."""
+        self.calls.append(("delete_pod", ns, pod))
+        status = self.statuses.get(ns)
+        for b in (status.brokers if status else []):
+            if b.pod == pod and b.node in status.held_down:
+                self._down[(ns[3:], pod)] = b.node
+                b.node, b.ready = None, False
+        if status:
+            status.brokers_ready = sum(1 for b in status.brokers if b.ready)
 
     async def delete_claim(self, ns, pod):
         self.calls.append(("delete_claim", ns, pod))
@@ -201,18 +266,19 @@ class FakeKube:
     def set_status(self, ns, status):
         self.statuses[ns] = status
 
-    def ready(self, ns, cluster, brokers, zone="us-central1-c"):
-        """Every node and broker of the cluster is up."""
+    def ready(self, ns, cluster, brokers, zone="us-central1-c", zones=None):
+        """Every node and broker of the cluster is up. With zones, broker i is in zones[i % len(zones)]."""
         from kube import BrokerInfo, ClusterStatus
+        zones = list(zones or [zone])
         self.statuses[ns] = ClusterStatus(brokers, brokers, brokers, 0, [
-            BrokerInfo(f"redpanda-{i}", True, f"gke-cm-{cluster}-{i}", f"10.2.0.{10 + i}", f"10.72.{i}.5", zone)
+            BrokerInfo(f"redpanda-{i}", True, f"gke-cm-{cluster}-{i}", f"10.2.0.{10 + i}", f"10.72.{i}.5", zones[i % len(zones)])
             for i in range(brokers)])
 
     async def status(self, ns, cluster, brokers_total):
         from kube import ClusterStatus
         if self.auto and ns not in self.statuses:
             if ns in self.resources:
-                self.ready(ns, cluster, brokers_total, zone=self.terraform.zones.get(cluster, ["us-central1-c"])[0])
+                self.ready(ns, cluster, brokers_total, zones=self.terraform.zones.get(cluster, ["us-central1-c"]))
             else:
                 return ClusterStatus(brokers_total if self.held(cluster) else 0, 0, brokers_total, 0, [])
         return self.statuses.get(ns) or ClusterStatus(0, 0, brokers_total, 0, [])

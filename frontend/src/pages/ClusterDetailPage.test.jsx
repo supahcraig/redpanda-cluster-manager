@@ -9,7 +9,7 @@ import ClusterDetailPage from './ClusterDetailPage.jsx'
 vi.mock('../api.js')
 
 const cluster = (over = {}) => ({
-  id: 1, name: 't1', state: 'running', kafka_nodeport: 31100, zone: 'us-central1-c',
+  id: 1, name: 't1', state: 'running', kafka_nodeport: 31100, zones: ['us-central1-c'], zone: 'us-central1-c',
   definition: { name: 't1', machine_type: 'n2d-standard-16', brokers: 2, disks: 4, storage_type: 'local-nvme',
     zones: ['any'], redpanda_version: 'v26.3.1', client_cidrs: ['10.1.0.0/16'], cluster_properties: {}, overrides: {} },
   derived: { vcpus: 16, cores: 14, memory_gi: 48, raw_gb: 1500, pvc_gi: 1470 }, ...over,
@@ -101,7 +101,7 @@ test('the configuration in use shows versions and the applied resource', async (
 })
 
 test('ignored overrides are listed, and a cluster that is down shows a preview', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { resource: { ...RESOURCE, applied: false, ignored_overrides: ['tls.enabled'] } })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { resource: { ...RESOURCE, applied: false, ignored_overrides: ['tls.enabled'] } })
   show()
   const conf = await waitFor(() => card('Configuration in use'))
   await waitFor(() => expect(conf).toHaveTextContent('tls.enabled'))
@@ -172,7 +172,7 @@ test('Console and Grafana are buttons at the top, each with its icon', async () 
 })
 
 test('a cluster that is down has no connection section', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [] })
   show()
   await screen.findByRole('heading', { name: 't1' })
   expect(screen.queryByRole('heading', { name: 'Connection' })).toBeNull()
@@ -180,7 +180,7 @@ test('a cluster that is down has no connection section', async () => {
 })
 
 test('actions depend on the state', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [] })
   show()
   await screen.findByRole('heading', { name: 't1' })
   expect(screen.getByRole('button', { name: 'Bring up' })).toBeInTheDocument()
@@ -219,7 +219,7 @@ test('bring down and delete ask first and say the data is lost', async () => {
 })
 
 test('deleting a cluster that is gone returns to the list', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [] })
   api.deleteCluster.mockResolvedValue(null)
   vi.spyOn(window, 'confirm').mockReturnValue(true)
   show()
@@ -257,7 +257,7 @@ const RUNNING_OP = { id: 6, kind: 'bring up', status: 'running', error: null, st
     { idx: 1, name: 'Wait for nodes', status: 'pending', output: '' }] }
 
 test('while an operation runs, the top of the page says which step and what it last reported', async () => {
-  mock(cluster({ state: 'building', zone: null }), { ops: [RUNNING_OP], op: RUNNING_OP })
+  mock(cluster({ state: 'building', zones: [], zone: null }), { ops: [RUNNING_OP], op: RUNNING_OP })
   show()
   const panel = await screen.findByTestId('operation-status')
   expect(panel).toHaveTextContent('Bringing up: step 1 of 2')
@@ -269,7 +269,7 @@ test('while an operation runs, the top of the page says which step and what it l
 test('a failure says which step failed and what to do next', async () => {
   const failed = { ...RUNNING_OP, status: 'failed', error: 'Reserve capacity and create nodes: no zone in the region had capacity. us-central1-a: no capacity',
     steps: [{ ...RUNNING_OP.steps[0], status: 'failed' }, RUNNING_OP.steps[1]] }
-  mock(cluster({ state: 'failed', zone: null }), { ops: [failed], op: failed })
+  mock(cluster({ state: 'failed', zones: [], zone: null }), { ops: [failed], op: failed })
   show()
   const panel = await screen.findByTestId('operation-status')
   expect(panel).toHaveTextContent('Bring up failed at step 1 of 2')
@@ -279,7 +279,7 @@ test('a failure says which step failed and what to do next', async () => {
 })
 
 test('a cluster that is defined but not built says what bring up will do', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [], op: null })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [], op: null })
   show()
   expect(await screen.findByTestId('operation-status')).toHaveTextContent(/Bring up reserves the machines/)
 })
@@ -361,7 +361,7 @@ test('rpk has one-click commands and recalls earlier ones with the up arrow', as
 })
 
 test('a cluster that is not running has no rpk card', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [], op: null })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [], op: null })
   show()
   await screen.findByRole('heading', { name: 't1' })
   expect(screen.queryByRole('heading', { name: 'rpk' })).toBeNull()
@@ -436,7 +436,7 @@ test('with two brokers the drain cannot be skipped, and the last broker cannot b
 })
 
 test('a cluster that is not running has no broker controls', async () => {
-  mock(cluster({ state: 'defined', zone: null }), { ops: [] })
+  mock(cluster({ state: 'defined', zones: [], zone: null }), { ops: [] })
   show()
   await screen.findByRole('heading', { name: 't1' })
   expect(within(card('Brokers')).queryByRole('button', { name: 'Add brokers' })).toBeNull()
@@ -457,4 +457,64 @@ test('a change that failed leaves the cluster running, says why, and offers retr
   expect(screen.getByRole('button', { name: 'Bring down' })).toBeInTheDocument()   // it is still a running cluster
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
   expect(api.retry).toHaveBeenCalledWith('1')
+})
+
+const THREE = ['us-central1-a', 'us-central1-b', 'us-central1-c']
+const threeZone = (over = {}) => cluster({ zones: THREE, zone: null,
+  definition: { ...cluster().definition, zones: THREE, brokers: 6 }, ...over })
+const SIX = { nodes_ready: 6, brokers_ready: 6, brokers_total: 6, pvcs_pending: 0, held: null, held_down: [],
+  brokers: Array.from({ length: 6 }, (_, i) => ({ pod: `redpanda-${i}`, ready: true, node: `gke-cm-t1-${i}`,
+    node_ip: `10.2.0.${i}`, pod_ip: `10.72.${i}.5`, zone: THREE[i % 3] })) }
+
+test('a three-zone cluster shows all its zones and the note on traffic between zones', async () => {
+  mock(threeZone(), { status: SIX })
+  show()
+  expect(await screen.findByTestId('zone')).toHaveTextContent('Zonesus-central1-a, us-central1-b, us-central1-c')
+  expect(within(card('Definition')).getByText(/Three zones: us-central1-a, us-central1-b, us-central1-c/)).toBeInTheDocument()
+  expect(screen.getByTestId('cross-zone-note')).toHaveTextContent(/billed per gigabyte/)
+})
+
+test('a three-zone cluster adds and removes brokers three at a time', async () => {
+  mock(threeZone(), { status: SIX })
+  api.addBrokers.mockResolvedValue({ id: 8 })
+  api.removeBroker.mockResolvedValue({ id: 9 })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  show()
+  const brokers = await screen.findByRole('heading', { name: 'Brokers' })
+  const controls = brokers.closest('.card')
+  const count = within(controls).getByLabelText('Brokers to add')
+  expect(count).toHaveValue(3)
+  expect(count).toHaveAttribute('step', '3')
+  await userEvent.clear(count)
+  await userEvent.type(count, '4')
+  expect(within(controls).getByRole('button', { name: 'Add brokers' })).toBeDisabled()
+  await userEvent.clear(count)
+  await userEvent.type(count, '3')
+  await userEvent.click(within(controls).getByRole('button', { name: 'Add brokers' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/Add 3 brokers \(1 in each zone\)/)
+  expect(api.addBrokers).toHaveBeenCalledWith('1', 3)
+  expect(within(controls).getByLabelText('Remove without draining')).toBeDisabled()
+  await userEvent.click(within(controls).getByRole('button', { name: 'Remove redpanda-5, redpanda-4, redpanda-3' }))
+  expect(api.removeBroker).toHaveBeenCalledWith('1', false)
+})
+
+test('a broker can be failed on purpose and restored', async () => {
+  mock(threeZone(), { status: SIX })
+  api.failBroker.mockResolvedValue({ id: 10 })
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+  const view = show()
+  await screen.findByRole('heading', { name: 'Brokers' })
+  const row = (await screen.findByText('redpanda-4')).closest('tr')
+  await userEvent.click(within(row).getByRole('button', { name: 'Fail' }))
+  expect(confirm.mock.calls[0][0]).toMatch(/Fail redpanda-4\?.*cordoned.*lost in us-central1-b/)
+  expect(api.failBroker).toHaveBeenCalledWith('1', 'redpanda-4')
+
+  api.getStatus.mockResolvedValue({ ...SIX, held_down: ['gke-cm-t1-4'], brokers_ready: 5,
+    brokers: SIX.brokers.map(b => (b.pod === 'redpanda-4' ? { ...b, ready: false, node: null } : b)) })
+  api.restoreBrokers.mockResolvedValue({ id: 11 })
+  view.unmount()
+  show()
+  expect(await screen.findByTestId('held-down')).toHaveTextContent(/gke-cm-t1-4 is cordoned/)
+  await userEvent.click(screen.getByRole('button', { name: 'Restore brokers' }))
+  expect(api.restoreBrokers).toHaveBeenCalledWith('1')
 })

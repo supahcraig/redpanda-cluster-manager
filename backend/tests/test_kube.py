@@ -227,3 +227,12 @@ async def test_the_api_service_is_read_back_with_its_address_and_ranges():
     unassigned = _service(OURS)
     unassigned.status.load_balancer.ingress = None
     assert (await _kube(unassigned).api_service("cluster-manager"))["address"] is None
+
+
+def test_cordoned_machines_of_the_cluster_are_reported_as_held_down():
+    held = node("n2", "10.2.0.9")
+    held["spec"] = {"unschedulable": True}
+    other = node("x1", "10.2.0.7", cluster="t2")
+    other["spec"] = {"unschedulable": True}
+    s = summarise([], [], [node("n1", "10.2.0.8"), held, other], "t1", 3)
+    assert s.held_down == ["n2"]

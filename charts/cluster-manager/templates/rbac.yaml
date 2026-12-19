@@ -10,6 +10,14 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "nodes"]
     verbs: ["get", "list"]
+  # Failing a broker on purpose: its machine is cordoned (only the cluster's own, checked by label first) and
+  # its pod deleted; restoring uncordons the machine.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["persistentvolumeclaims"]
     verbs: ["get", "list", "delete", "deletecollection"]

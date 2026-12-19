@@ -1,7 +1,7 @@
 // What to tell the person watching: where an operation is, and what they can do when it stops.
 
 const HINTS = {
-  'Reserve capacity and create nodes': 'Asks each zone for the machines, then creates the nodes. A zone with no capacity answers within seconds; creating nodes takes a few minutes.',
+  'Reserve capacity and create nodes': 'Reserves the machines in every zone before any is created. A zone with no capacity answers within seconds, and then whatever was reserved is released; creating nodes takes a few minutes.',
   'Wait for nodes': 'Waiting for every node to join the host cluster. Usually a minute or two.',
   'Create namespace': 'Takes a few seconds.',
   'Apply Redpanda resource': 'Hands the cluster to the Redpanda Operator. Takes a few seconds.',
@@ -12,7 +12,7 @@ const HINTS = {
   'Destroy nodes and reservation': 'Deletes the nodes, the reservation and the firewall rule. Takes a few minutes; billing stops when it finishes.',
   'Delete namespace': 'Takes up to a minute.',
   'Delete Terraform state': 'Takes a few seconds.',
-  'Reserve capacity and add nodes': 'Asks the cluster\'s zone for the extra machines, then adds the nodes. No capacity answers within seconds and changes nothing.',
+  'Reserve capacity and add nodes': 'Asks the cluster\'s zones for the extra machines, then adds the nodes. No capacity answers within seconds and changes nothing: a zone that grew is put back.',
   'Find the broker': 'Works out which broker goes (always the highest-numbered) and which machine it is on.',
   'Drain the broker': 'Redpanda moves its data to the other brokers. How long depends on how much there is; the count of partition replicas left goes down as it works.',
   'Stop the broker': 'Lowers the broker count by one. The operator stops that broker and restarts the others in turn.',
@@ -20,9 +20,21 @@ const HINTS = {
   'Delete its volume': 'Takes a few seconds.',
   'Delete its machine': 'Deletes that one machine from the node pool. A minute or two.',
   'Shrink the reservation': 'Releases the reserved machine. Its billing stops when this finishes.',
+  'Find the brokers': 'Works out which three brokers go (always the highest-numbered), checks they are one in each zone, and finds their machines.',
+  'Drain the brokers': 'Redpanda moves their data to the brokers that stay. The count of partition replicas left goes down as it works.',
+  'Stop the brokers': 'Lowers the broker count by three. The operator stops those brokers and restarts the others in turn.',
+  'Discard their data': 'Nothing to do: a three-zone removal is always drained first.',
+  'Delete their volumes': 'Takes a few seconds.',
+  'Delete their machines': 'Deletes those three machines, each in its own zone. A minute or two.',
+  'Shrink the reservations': 'Releases one reserved machine in each zone. Their billing stops when this finishes.',
+  'Hold its machine': 'Cordons the broker\'s machine, so the broker cannot start again on it until it is restored.',
+  'Release held machines': 'Uncordons the machines held down, so their brokers start again with the data they had.',
 }
 
-const KINDS = { 'bring up': 'Bringing up', 'bring down': 'Bringing down', delete: 'Deleting', 'add brokers': 'Adding brokers', 'remove broker': 'Removing a broker' }
+const KINDS = {
+  'bring up': 'Bringing up', 'bring down': 'Bringing down', delete: 'Deleting', 'add brokers': 'Adding brokers',
+  'remove broker': 'Removing brokers', 'fail broker': 'Failing a broker', 'restore brokers': 'Restoring brokers',
+}
 export const kindLabel = (kind) => KINDS[kind] || kind
 export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1)
 
@@ -48,7 +60,9 @@ export function progress(op) {
 function changeAdvice(text) {
   const lines = ['The cluster is still running.']
   if (/no capacity|enough resources/i.test(text)) {
-    lines.push('The zone had no machines to add. Nothing was changed and nothing extra is billing.')
+    lines.push(/putting the reservations back failed/i.test(text)
+      ? 'A zone had no machines to add, and putting the other zones back failed: they may be billing for more than the cluster uses. Press Retry to finish putting them back.'
+      : 'A zone had no machines to add. Nothing was changed and nothing extra is billing.')
     lines.push('Press Retry to ask again, or add fewer brokers.')
   } else if (/no progress/i.test(text)) {
     lines.push('The broker is still draining. Press Retry to keep waiting.')
@@ -68,8 +82,9 @@ export function advice(error, held, { running = false } = {}) {
   if (running) return changeAdvice(text)
   const lines = []
   if (/no capacity|had capacity|enough resources/i.test(text)) {
-    lines.push('This is a shortage of machines at Google in the zones tried, not a fault in the cluster.')
-    if (!held) lines.push('Nothing was created, so nothing is billing.')
+    lines.push('This is a shortage of machines in the zones tried, not a fault in the cluster.')
+    if (/release failed|still holds/i.test(text)) lines.push('Releasing what was reserved did not finish: press Retry to finish it, or Bring down.')
+    else if (!held) lines.push('Nothing was created, or what was is released, so nothing is billing.')
     lines.push('Press Retry to ask again. Capacity often changes within minutes.')
     lines.push('To ask for something else (fewer disks, another machine size or zone): Bring down, then Edit.')
   } else if (/\b403\b|permission/i.test(text)) {

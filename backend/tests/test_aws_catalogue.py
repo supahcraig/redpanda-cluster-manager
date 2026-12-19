@@ -334,3 +334,29 @@ async def test_a_machine_outside_a_cluster_group_is_never_terminated():
         with pytest.raises(RuntimeError, match="not in a cluster's Auto Scaling group"):
             await machines_cloud(m).delete_node(SETTINGS, "us-east-2a", NODE, lambda line: None)
         assert m.terminated == []
+
+
+def test_three_zones_need_a_subnet_in_each_and_the_type_offered_in_all_three(aws):
+    assert aws.three_zones(SETTINGS, "i4i.large") is None
+
+    class TwoZones(FixtureEc2):
+        def offered_zones(self, machine_type):
+            return {"us-east-2a", "us-east-2c"}
+    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS, "i4i.large") == "i4i.large is not offered in us-east-2b"
+    assert Aws(TwoZones(), ["i4i"]).three_zones(SETTINGS) is None        # no machine type: the install alone
+    no_c = types.SimpleNamespace(**{**vars(SETTINGS), "subnet_ids": "us-east-2a=subnet-a,us-east-2b=subnet-b"})
+    assert aws.three_zones(no_c) == "this install has no private subnet in us-east-2c"
+    two = types.SimpleNamespace(**{**vars(SETTINGS), "zone_list": ["us-east-2a", "us-east-2b"]})
+    assert "this install has 2 zones" in aws.three_zones(two)
+
+
+def test_an_unreadable_catalogue_is_no_reason_to_refuse_three_zones(aws):
+    class Unreadable(FixtureEc2):
+        def offered_zones(self, machine_type):
+            raise CatalogueError("throttled")
+    assert Aws(Unreadable(), ["i4i"]).three_zones(SETTINGS, "i4i.large") is None
+
+
+def test_a_failed_release_names_each_zones_reservation_and_group(aws):
+    said = aws.held_description("t1", ["us-east-2a", "us-east-2b"])
+    assert "cm-t1-us-east-2a-brokers" in said and "cm-t1-us-east-2b" in said

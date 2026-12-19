@@ -185,4 +185,9 @@ resource "aws_autoscaling_group" "brokers" {
     value               = "owned"
     propagate_at_launch = true
   }
+
+  # No zone's machines are asked for until every zone's reservation exists. A zone that refuses then fails the
+  # apply with only reservations made, which the control plane releases. (The security group already waits for
+  # them; this says it here, where the machines are.)
+  depends_on = [aws_ec2_capacity_reservation.brokers]
 }

@@ -59,6 +59,19 @@ class Cloud:
         """Where each of a cluster's resources lives in the cloud, by Terraform address, for `terraform import`."""
         raise NotImplementedError
 
+    def held_description(self, name, zones):
+        """In words, what a cluster may have in `zones`, by the names it is found under: for a failed release."""
+        raise NotImplementedError
+
+    def three_zones(self, settings, machine_type=None):
+        """Why a three-zone cluster cannot be made on this install (with this machine type), or None if it can.
+        The three zones are always the install's own three."""
+        zones = settings.zone_list
+        if len(zones) != 3:
+            return (f"this install has {len(zones)} zone{'' if len(zones) == 1 else 's'} ({', '.join(zones) or 'none'}); "
+                    "a three-zone cluster needs an install with three")
+        return None
+
     def candidate_zones(self, settings, machine_type):
         """The zones "any zone" tries, in order."""
         return list(settings.zone_list)

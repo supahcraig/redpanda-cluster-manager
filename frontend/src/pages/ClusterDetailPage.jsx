@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
-  addBrokers, bringDown, bringUp, deleteCluster, getCluster, getConnection, getOperation, getResource, getStatus,
-  listOperations, removeBroker, retry,
+  addBrokers, bringDown, bringUp, deleteCluster, failBroker, getCluster, getConnection, getOperation, getResource, getStatus,
+  listOperations, removeBroker, restoreBrokers, retry,
 } from '../api.js'
 import BrandIcon from '../components/BrandIcon.jsx'
 import BrokerControls from '../components/BrokerControls.jsx'
@@ -13,7 +13,9 @@ import RpkTerminal from '../components/RpkTerminal.jsx'
 import StateBadge from '../components/StateBadge.jsx'
 import ZoneBadge from '../components/ZoneBadge.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
-import { DELETE_WARNING, DOWN_WARNING, actionsFor, capacity, isBusy, zoneSentence } from '../lib/format.js'
+import {
+  CROSS_ZONE_NOTE, DELETE_WARNING, DOWN_WARNING, actionsFor, capacity, isBusy, zoneSentence, zoneSpread,
+} from '../lib/format.js'
 
 const BUSY_MS = 2000
 const IDLE_MS = 10000
@@ -123,6 +125,9 @@ export default function ClusterDetailPage() {
   const changeFailed = cluster.state === 'running' && current?.status === 'failed'
   const actions = actionsFor(cluster.state).concat(changeFailed ? ['retry'] : [])
   const brokers = status?.brokers || []
+  const spread = zoneSpread(cluster)
+  const heldDown = status?.held_down || []
+  const running = cluster.state === 'running'
 
   return (
     <div>
@@ -154,6 +159,7 @@ export default function ClusterDetailPage() {
 
       {error && <div className="alert alert-error">{error}</div>}
       <OperationStatus cluster={cluster} operation={current} held={status?.held} />
+      {spread > 1 && <div className="alert alert-info" data-testid="cross-zone-note">{CROSS_ZONE_NOTE}</div>}
 
       <div className="two-col">
         <Card title="Definition">
@@ -202,8 +208,15 @@ export default function ClusterDetailPage() {
       )}
 
       <Card title="Brokers" aside={status && <span className="text-muted text-small">{status.brokers_ready} of {status.brokers_total} ready</span>}>
-        {cluster.state === 'running' && (
-          <BrokerControls brokers={d.brokers}
+        {running && heldDown.length > 0 && (
+          <div className="alert alert-warning" data-testid="held-down" style={{ margin: 16 }}>
+            Failed on purpose: {heldDown.join(', ')} {heldDown.length === 1 ? 'is' : 'are'} cordoned, so {heldDown.length === 1 ? 'its broker stays' : 'their brokers stay'} down.
+            The machines and reservations are kept. Brokers cannot be added or removed until they are restored.{' '}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => act(restoreBrokers)}>Restore brokers</button>
+          </div>
+        )}
+        {running && (
+          <BrokerControls brokers={d.brokers} spread={spread}
             onAdd={(count, question) => act(() => addBrokers(id, count), question)}
             onRemove={(skipDrain, question) => act(() => removeBroker(id, skipDrain), question)} />
         )}
@@ -211,7 +224,7 @@ export default function ClusterDetailPage() {
           <div className="empty-state"><p>No brokers are running.</p></div>
         ) : (
           <table className="data-table">
-            <thead><tr><th>Broker</th><th>State</th><th title="The zone of the broker's node, which is also its Redpanda rack">Zone (rack)</th><th>Node</th><th>Node IP</th><th>Pod IP</th></tr></thead>
+            <thead><tr><th>Broker</th><th>State</th><th title="The zone of the broker's node, which is also its Redpanda rack">Zone (rack)</th><th>Node</th><th>Node IP</th><th>Pod IP</th>{running && <th />}</tr></thead>
             <tbody>
               {brokers.map(b => (
                 <tr key={b.pod}>
@@ -221,6 +234,16 @@ export default function ClusterDetailPage() {
                   <td>{b.node || '—'}</td>
                   <td>{b.node_ip || '—'}</td>
                   <td>{b.pod_ip || '—'}</td>
+                  {running && (
+                    <td>
+                      {b.ready && b.node && (
+                        <button type="button" className="btn btn-ghost btn-sm" title="Stop this broker and keep it down, for failure testing"
+                          onClick={() => act(() => failBroker(id, b.pod), `Fail ${b.pod}? Its machine ${b.node} is cordoned and the broker stopped. It stays down, with its data and machine kept, until you press Restore brokers. Clients see a broker${spread > 1 ? ` lost in ${b.zone}` : ' lost'}.`)}>
+                          Fail
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

@@ -79,7 +79,7 @@ async def test_adding_brokers_grows_the_machines_then_the_cluster(rig):
                                           "Apply Redpanda resource", "Wait for brokers"]
     assert c.state == "running" and c.definition["brokers"] == 5 and rig.replicas() == 5
     kind, _, variables = rig.tf.calls[-1]
-    assert kind == "apply" and variables["broker_count"] == 5 and variables["zones"] == [c.zone]
+    assert kind == "apply" and variables["broker_count"] == 5 and variables["zones"] == c.zones
     assert len(await rig.pods()) == 5
 
 
@@ -89,7 +89,7 @@ async def test_adding_brokers_with_no_capacity_changes_nothing_and_the_cluster_k
     c = await rig.cluster()
     assert op.status == "failed" and "no capacity" in op.error and "us-central1-c" in op.error
     assert c.state == "running" and c.definition["brokers"] == 3 and rig.replicas() == 3
-    assert c.zone == "us-central1-c"                     # the zone the cluster runs in is never given up
+    assert c.zones == ["us-central1-c"]                   # the zone the cluster runs in is never given up
 
 
 async def test_a_failed_add_can_be_retried(rig):
@@ -128,7 +128,7 @@ async def test_the_machine_is_deleted_in_the_zone_of_its_own_node(rig):
     op = await rig.run("remove broker", {"brokers": 2, "skip_drain": False})
     assert op.status == "done", op.error
     assert rig.cloud.zones == ["us-central1-b"]
-    assert (await rig.cluster()).zone == "us-central1-c"
+    assert (await rig.cluster()).zones == ["us-central1-c"]
 
 
 async def test_removing_works_with_one_broker_left_and_replication_factor_one(sessions):
@@ -211,7 +211,7 @@ async def test_the_pool_is_never_shrunk_while_it_has_more_machines_than_brokers(
         async def nodes(self, cluster):
             return ["n0", "n1", "n2"]
     ctx = SimpleNamespace(definition=ClusterDefinition(**{**DEFN, "brokers": 2}), kube=Nodes(), terraform=rig.tf,
-                          settings=rig.engine.settings, zone="us-central1-c", nodeport=31100, emit=lambda line: None, params={})
+                          settings=rig.engine.settings, zones=["us-central1-c"], nodeport=31100, emit=lambda line: None, params={})
     before = len(rig.tf.calls)
     with pytest.raises(RuntimeError, match="3 machines.*2 brokers"):
         await operations.shrink_reservation(ctx)
@@ -221,7 +221,8 @@ async def test_the_pool_is_never_shrunk_while_it_has_more_machines_than_brokers(
 async def test_a_removal_that_never_learned_its_machine_deletes_nothing(rig):
     import operations
     from types import SimpleNamespace
-    ctx = SimpleNamespace(definition=None, params={"pod": "redpanda-2"}, cloud=rig.cloud, emit=lambda line: None)
+    ctx = SimpleNamespace(definition=None, params={"leaving": [{"pod": "redpanda-2", "node": None}]}, cloud=rig.cloud,
+                          emit=lambda line: None)
     with pytest.raises(RuntimeError, match="machine"):
         await operations.delete_machine(ctx)
     assert rig.cloud.deleted == []

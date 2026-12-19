@@ -17,11 +17,29 @@ LOCK_TIMEOUT = "-lock-timeout=30s"
 
 
 class TerraformError(Exception):
-    pass
+    """addresses: the resources Terraform reported an error on, where it said (None where it did not)."""
+
+    def __init__(self, text, addresses=()):
+        super().__init__(text)
+        self.addresses = list(addresses)
+
+    def only_reservations(self, reservation_address):
+        """True if every error was on a reservation, so no machine was touched: they all wait for the reservations."""
+        return bool(self.addresses) and all(a and a.startswith(reservation_address) for a in self.addresses)
+
+
+ZONE_KEY = re.compile(r'\["([^"]+)"\]$')
 
 
 class Stockout(TerraformError):
-    """The zone refused the reservation. Nothing was created."""
+    """A zone refused a reservation. Nothing but reservations was created.
+
+    zones: the zones that refused, read from the errors' addresses; empty if Terraform did not say.
+    """
+
+    def __init__(self, text, addresses=(), zones=()):
+        super().__init__(text, addresses)
+        self.zones = list(zones)
 
 
 class _Locked(TerraformError):
@@ -40,6 +58,11 @@ class TerraformRunner:
         self.cloud = cloud
         self._procs = set()
         self._stopping = False
+
+    @property
+    def stopping(self):
+        """True once shutdown has begun: a run that fails now was cut off, not refused."""
+        return self._stopping
 
     def _workdir(self, cluster):
         return os.path.join(self.work_root, cluster)
@@ -97,9 +120,15 @@ class TerraformRunner:
             markers = self.cloud.stockout_markers
             refused = [t for t, address in errors if any(m in t for m in markers)
                        and (address is None or address.startswith(self.cloud.reservation_address))]
+            addresses = [address for _, address in errors]
             if refused or (not errors and any(m in text for m in markers)):
-                raise Stockout(text)
-            raise TerraformError(text)
+                zones = []
+                for t, address in errors:
+                    found = ZONE_KEY.search(address or "")
+                    if found and any(m in t for m in markers) and found.group(1) not in zones:
+                        zones.append(found.group(1))
+                raise Stockout(text, addresses, zones)
+            raise TerraformError(text, addresses)
         return "\n".join(captured)
 
     async def _run_unlocking(self, work, args, emit):
@@ -162,6 +191,15 @@ class TerraformRunner:
         await self._init(work, cluster, emit)
         await self._adopt(work, variables, emit)      # so nothing a cut-off run made is left behind
         await self._run_unlocking(work, ["destroy", "-json", "-auto-approve", "-input=false", LOCK_TIMEOUT], emit)
+
+    async def leftovers(self, cluster, variables, emit):
+        """What of the cluster's still exists: its state, after anything found in the cloud under its names is
+        adopted into it. Data sources and the module's own checks are not cloud resources and are left out."""
+        work = self._prepare(cluster, variables)
+        await self._init(work, cluster, emit)
+        await self._adopt(work, variables, emit)
+        listed = (await self._run(work, ["state", "list"], emit, capture=True)).split()
+        return [a for a in listed if not a.startswith(("data.", "terraform_data."))]
 
     async def forget(self, cluster):
         """Drop the local working directory. The (empty) state object stays in the bucket."""

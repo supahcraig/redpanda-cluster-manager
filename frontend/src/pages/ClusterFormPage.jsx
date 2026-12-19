@@ -3,9 +3,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { createCluster, getCluster, updateCluster } from '../api.js'
 import KeyValueRows from '../components/KeyValueRows.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
-import { awsBroker, capacity, sizeLabel, startingSize } from '../lib/format.js'
+import { CROSS_ZONE_NOTE, awsBroker, capacity, sizeLabel, startingSize } from '../lib/format.js'
 import { flatToRows, nestedToRows, rowsToFlat, rowsToNested } from '../lib/kv.js'
 
+const THREE = 'three'     // the form's value for "the install's three zones"
 const EMPTY = { name: '', machineType: '', vcpus: 16, disks: 2, brokers: 3, zone: 'any', version: '', cidrs: '', cores: '', memory: '' }
 
 export default function ClusterFormPage() {
@@ -27,7 +28,7 @@ export default function ClusterFormPage() {
       setForm({
         name: d.name, machineType: d.machine_type, vcpus: Number(d.machine_type.replace('n2d-standard-', '')) || 16,
         disks: d.disks, brokers: d.brokers,
-        zone: d.zones[0], version: d.redpanda_version, cidrs: d.client_cidrs.join(', '),
+        zone: d.zones.length === 3 ? THREE : d.zones[0], version: d.redpanda_version, cidrs: d.client_cidrs.join(', '),
         cores: d.cores ?? '', memory: d.memory_gi ?? '',
       })
       setProperties(flatToRows(d.cluster_properties))
@@ -65,13 +66,22 @@ export default function ClusterFormPage() {
     setForm(f => ({ ...f, vcpus, disks: counts.includes(f.disks) ? f.disks : counts[0] }))
   }
 
+  const threeZones = !meta?.three_zones?.reason && meta?.three_zones?.zones?.length === 3
+  const three = form.zone === THREE
+  const brokerStep = three ? 3 : 1
+
+  function setZone(zone) {
+    // Three zones need a multiple of three brokers: round up to the next one.
+    setForm(f => ({ ...f, zone, brokers: zone === THREE ? Math.max(3, Math.ceil(Number(f.brokers) / 3) * 3) : f.brokers }))
+  }
+
   async function submit(e) {
     e.preventDefault()
     setError(null)
     setSaving(true)
     const definition = {
       name: form.name.trim(), machine_type: isAws ? form.machineType : `n2d-standard-${form.vcpus}`, brokers: Number(form.brokers),
-      ...(isAws ? {} : { disks: Number(form.disks) }), storage_type: 'local-nvme', zones: [form.zone], redpanda_version: version,
+      ...(isAws ? {} : { disks: Number(form.disks) }), storage_type: 'local-nvme', zones: form.zone === THREE ? meta.three_zones.zones : [form.zone], redpanda_version: version,
       client_cidrs: form.cidrs.split(',').map(s => s.trim()).filter(Boolean),
       cluster_properties: rowsToFlat(properties), overrides: rowsToNested(overrides),
       cores: form.cores === '' ? null : Number(form.cores), memory_gi: form.memory === '' ? null : Number(form.memory),
@@ -123,12 +133,18 @@ export default function ClusterFormPage() {
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="zone">Zone</label>
-              <select className="form-select" {...field('zone')}>
+              <select className="form-select" id="zone" value={form.zone} onChange={e => setZone(e.target.value)}>
                 <option value="any">Any zone in {meta.region}</option>
                 {meta.zones.map(z => <option key={z} value={z}>{z}</option>)}
+                <option value={THREE} disabled={!threeZones}>
+                  Three zones ({threeZones ? meta.three_zones.zones.join(', ') : 'not on this install'})
+                </option>
               </select>
               <div className="form-hint">
                 Region {meta.region}. “Any zone” takes the first zone that has the machines; the cluster's page shows which.
+                {threeZones
+                  ? ' Three zones spread the brokers evenly over all three, with every zone reserved or none.'
+                  : ` Three zones are not possible here: ${meta.three_zones?.reason || 'this install does not say why'}.`}
               </div>
             </div>
             <div className="form-group flex-1">
@@ -141,6 +157,8 @@ export default function ClusterFormPage() {
           </div>
         </div>
       </div>
+
+      {three && <div className="alert alert-info mb-16" data-testid="cross-zone-note">{CROSS_ZONE_NOTE}</div>}
 
       <div className="card mb-16">
         <div className="card-header">Brokers</div>
@@ -171,7 +189,8 @@ export default function ClusterFormPage() {
               </div>
               <div className="form-group flex-1">
                 <label className="form-label" htmlFor="brokers">Brokers</label>
-                <input className="form-input" type="number" min="1" required {...field('brokers')} />
+                <input className="form-input" type="number" min={brokerStep} step={brokerStep} required {...field('brokers')} />
+                {three && <div className="form-hint">A multiple of 3: the same number in each zone.</div>}
               </div>
             </div>
           )}
@@ -189,7 +208,8 @@ export default function ClusterFormPage() {
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="brokers">Brokers</label>
-              <input className="form-input" type="number" min="1" required {...field('brokers')} />
+              <input className="form-input" type="number" min={brokerStep} step={brokerStep} required {...field('brokers')} />
+                {three && <div className="form-hint">A multiple of 3: the same number in each zone.</div>}
             </div>
             <div className="form-group flex-1">
               <label className="form-label" htmlFor="disks">Local NVMe disks per broker</label>

@@ -21,12 +21,18 @@ export function capacity(disks, diskGb = DISK_GB) {
   return `${disks} x ${diskGb} GB (${(disks * diskGb).toLocaleString('en-US')} GB)`
 }
 
-// The zone actually secured, or what the definition asks for.
+// The zones a cluster's machines are in, or else what its definition asks for.
 export function zoneLabel(cluster) {
-  if (cluster.zone) return cluster.zone
-  const asked = cluster.definition?.zones?.[0]
-  return !asked || asked === 'any' ? 'Any zone (chosen at bring-up)' : asked
+  if (cluster.zones?.length) return cluster.zones.join(', ')
+  const asked = cluster.definition?.zones || []
+  return !asked.length || asked[0] === 'any' ? 'Any zone (chosen at bring-up)' : asked.join(', ')
 }
+
+// How many zones a cluster's brokers are spread over: 1, or 3. Brokers are added and removed that many at a time.
+export const zoneSpread = (cluster) => ((cluster.definition?.zones || []).length === 3 ? 3 : 1)
+
+export const CROSS_ZONE_NOTE = 'Traffic between zones is billed per gigabyte, and replication multiplies it: each ' +
+  'message is copied to brokers in the other zones. Under load, a three-zone cluster costs more than its machines.'
 
 // The API sends naive UTC timestamps.
 export function parseUtc(ts) {
@@ -51,11 +57,12 @@ export function duration(start, end, now = new Date()) {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
-// The definition's zone, in words, with the zone that was secured if it differs.
+// The definition's zones, in words, with the zone that was secured if it differs.
 export function zoneSentence(cluster) {
-  const asked = cluster.definition?.zones?.[0]
-  if (asked === 'any') return cluster.zone ? `Any zone, secured in ${cluster.zone}` : 'Any zone (chosen at bring-up)'
-  return asked
+  const asked = cluster.definition?.zones || []
+  if (asked[0] === 'any') return cluster.zones?.length ? `Any zone, secured in ${cluster.zones[0]}` : 'Any zone (chosen at bring-up)'
+  if (asked.length === 3) return `Three zones: ${asked.join(', ')}, brokers spread evenly`
+  return asked[0]
 }
 
 // What an EC2 size comes with: "16 vCPUs, 128 GiB, 1 × 3,750 GB NVMe, x86_64".

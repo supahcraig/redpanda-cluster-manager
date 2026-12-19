@@ -70,7 +70,7 @@ async def test_bring_up_happy_path(sessions_ready):
     assert op.status == "done", op.error
     assert [s.name for s in op.steps] == ["Reserve capacity and create nodes", "Wait for nodes", "Create namespace",
                                           "Apply Redpanda resource", "Wait for brokers", "Start Console"]
-    assert c.state == "running" and c.zone == "us-central1-c"
+    assert c.state == "running" and c.zones == ["us-central1-c"]
     assert rig.tf.held == {"t1": {"reservation", "node_pool", "firewall"}}
     applied = rig.kube.resources["cm-t1"]
     assert applied["spec"]["clusterSpec"]["statefulset"]["replicas"] == 3 and "cm-t1" in rig.kube.namespaces
@@ -91,7 +91,7 @@ async def test_named_zone_stockout_fails_fast_and_holds_nothing(sessions_ready):
     op = await rig.run("bring up")
     c = await rig.cluster()
     assert c.state == "failed" and "us-central1-c" in op.error and "no capacity" in op.error
-    assert rig.tf.held == {} and len(rig.tf.calls) == 1 and c.zone is None
+    assert rig.tf.held == {} and len(rig.tf.calls) == 1 and c.zones == []
     assert [s.status for s in op.steps] == ["failed", "pending", "pending", "pending", "pending", "pending"]
 
 
@@ -99,7 +99,7 @@ async def test_any_zone_uses_the_first_with_capacity(sessions_ready):
     rig = await Rig(tf=FakeTerraform(stockout_zones={"us-central1-a", "us-central1-b"}), zones=["any"]).create()
     op = await rig.run("bring up")
     c = await rig.cluster()
-    assert op.status == "done" and c.zone == "us-central1-c"
+    assert op.status == "done" and c.zones == ["us-central1-c"]
     # "Any zone" still tries one zone at a time, each as a one-zone list.
     assert [v["zones"] for _, _, v in rig.tf.calls] == [["us-central1-a"], ["us-central1-b"], ["us-central1-c"]]
     out = op.steps[0].output
@@ -117,7 +117,7 @@ async def test_any_zone_all_stocked_out_reports_each_zone_and_holds_nothing(sess
 async def test_a_retry_of_any_zone_stays_in_the_zone_already_secured(sessions_ready):
     rig = await Rig(auto_ready=False, zones=["any"]).create()
     await rig.run("bring up")                       # nodes never become ready -> failed, zone a secured
-    assert (await rig.cluster()).zone == "us-central1-a"
+    assert (await rig.cluster()).zones == ["us-central1-a"]
     rig.kube.ready("cm-t1", "t1", 3)
     op = await rig.engine.retry(rig.cid)
     await rig.engine.wait(op.id)
@@ -125,11 +125,15 @@ async def test_a_retry_of_any_zone_stays_in_the_zone_already_secured(sessions_re
     assert all(v["zones"] == ["us-central1-a"] for _, _, v in rig.tf.calls)
 
 
-async def test_other_terraform_errors_are_not_treated_as_stockouts(sessions_ready):
+async def test_other_terraform_errors_are_not_treated_as_stockouts_but_are_released(sessions_ready):
+    """Any zone does not go on to the next zone after an error that is not a refusal. What the attempt made is
+    released, and confirmed gone, so the failure leaves nothing billing."""
     rig = await Rig(tf=FakeTerraform(fail="Error 403: permission denied"), zones=["any"]).create()
     op = await rig.run("bring up")
-    assert "permission denied" in op.error and len(rig.tf.calls) == 1
-    assert (await rig.cluster()).zone == "us-central1-a"    # something may exist there: a retry must not move zone
+    assert "permission denied" in op.error and "released" in op.error and "nothing is left" in op.error
+    assert [k for k, _, _ in rig.tf.calls] == ["apply", "destroy", "leftovers"]
+    assert all(v["zones"] == ["us-central1-a"] for _, _, v in rig.tf.calls)
+    assert (await rig.cluster()).zones == [] and rig.tf.held == {}
 
 
 async def test_failure_after_nodes_exist_keeps_the_reservation(sessions_ready):
@@ -169,7 +173,7 @@ async def test_bring_down_from_running_returns_to_defined_and_keeps_the_definiti
     op = await rig.run("bring down")
     c = await rig.cluster()
     assert [s.name for s in op.steps] == ["Delete Redpanda resource", "Delete volume claims", "Destroy nodes and reservation"]
-    assert op.status == "done" and c.state == "defined" and c.definition["name"] == "t1" and c.zone is None
+    assert op.status == "done" and c.state == "defined" and c.definition["name"] == "t1" and c.zones == []
     assert rig.tf.held == {} and "cm-t1" not in rig.kube.resources
 
 
@@ -203,28 +207,48 @@ async def test_the_zone_is_recorded_before_terraform_runs(sessions_ready):
     apply = rig.tf.apply
 
     async def spy(cluster, variables, emit):
-        seen.append((variables["zones"], (await rig.cluster()).zone))
+        seen.append((variables["zones"], (await rig.cluster()).zones))
         return await apply(cluster, variables, emit)
     rig.tf.apply = spy
     await rig.run("bring up")
-    assert seen == [(["us-central1-a"], "us-central1-a"), (["us-central1-b"], "us-central1-b")]
-    assert (await rig.cluster()).zone == "us-central1-b"
+    assert seen == [(["us-central1-a"], ["us-central1-a"]), (["us-central1-b"], ["us-central1-b"])]
+    assert (await rig.cluster()).zones == ["us-central1-b"]
 
 
 async def test_a_stockout_clears_the_recorded_zone(sessions_ready):
     rig = await Rig(tf=FakeTerraform(stockout_zones={"us-central1-c"})).create()
     await rig.run("bring up")
-    assert (await rig.cluster()).zone is None
+    assert (await rig.cluster()).zones == []
 
 
-async def test_an_unexpected_error_in_apply_keeps_the_zone(sessions_ready):
+async def test_an_unexpected_error_in_apply_is_released_too(sessions_ready):
     rig = await Rig(zones=["any"]).create()
 
     async def boom(cluster, variables, emit):
         raise ValueError("not a terraform error")
     rig.tf.apply = boom
     op = await rig.run("bring up")
-    assert "not a terraform error" in op.error and (await rig.cluster()).zone == "us-central1-a"
+    assert "not a terraform error" in op.error and "released" in op.error
+    assert (await rig.cluster()).zones == []
+
+
+async def test_a_control_plane_shutdown_mid_apply_keeps_the_zone_for_a_retry(sessions_ready):
+    """Cut off, not refused: nothing is released, and a retry returns to the same zone."""
+    rig = await Rig(zones=["any"]).create()
+    apply = rig.tf.apply
+
+    async def cut_off(cluster, variables, emit):
+        rig.tf.stopping = True
+        raise RuntimeError("the control plane is shutting down")
+    rig.tf.apply = cut_off
+    op = await rig.run("bring up")
+    assert op.status == "failed" and (await rig.cluster()).zones == ["us-central1-a"]
+    assert not any(k == "destroy" for k, _, _ in rig.tf.calls)
+    rig.tf.stopping, rig.tf.apply = False, apply
+    op = await rig.engine.retry(rig.cid)
+    await rig.engine.wait(op.id)
+    assert (await rig.cluster()).state == "running"
+    assert [v["zones"] for k, _, v in rig.tf.calls if k == "apply"] == [["us-central1-a"]]
 
 
 # --- Console ---

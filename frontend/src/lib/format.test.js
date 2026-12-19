@@ -1,4 +1,6 @@
-import { buildLabel, capacity, parseUtc, since, stateBadge, stateLabel, zoneLabel, actionsFor } from './format.js'
+import {
+  buildLabel, capacity, parseUtc, since, stateBadge, stateLabel, zoneLabel, zoneSentence, zoneSpread, actionsFor,
+} from './format.js'
 
 test('capacity names the disks and the total', () => {
   expect(capacity(4)).toBe('4 x 375 GB (1,500 GB)')
@@ -7,12 +9,12 @@ test('capacity names the disks and the total', () => {
 })
 
 test('zoneLabel shows the zone actually secured', () => {
-  expect(zoneLabel({ zone: 'us-central1-f', definition: { zones: ['any'] } })).toBe('us-central1-f')
-  expect(zoneLabel({ zone: null, definition: { zones: ['us-central1-c'] } })).toBe('us-central1-c')
+  expect(zoneLabel({ zones: ['us-central1-f'], definition: { zones: ['any'] } })).toBe('us-central1-f')
+  expect(zoneLabel({ zones: [], definition: { zones: ['us-central1-c'] } })).toBe('us-central1-c')
 })
 
 test('zoneLabel says when the zone is not chosen yet', () => {
-  expect(zoneLabel({ zone: null, definition: { zones: ['any'] } })).toBe('Any zone (chosen at bring-up)')
+  expect(zoneLabel({ zones: [], definition: { zones: ['any'] } })).toBe('Any zone (chosen at bring-up)')
 })
 
 test('every state has a label and a badge class', () => {
@@ -52,4 +54,13 @@ test('buildLabel names a release, a commit after one, and a dev build', () => {
   expect(buildLabel({ version: 'dev', commit: '', built: '' })).toEqual({ label: 'dev build', title: 'Control plane dev' })
   expect(buildLabel(undefined)).toBeNull()
   expect(buildLabel({})).toBeNull()
+})
+
+test('a three-zone cluster is shown in all its zones', () => {
+  const three = ['us-central1-a', 'us-central1-b', 'us-central1-c']
+  expect(zoneLabel({ zones: three, definition: { zones: three } })).toBe('us-central1-a, us-central1-b, us-central1-c')
+  expect(zoneLabel({ zones: [], definition: { zones: three } })).toBe('us-central1-a, us-central1-b, us-central1-c')
+  expect(zoneSentence({ zones: [], definition: { zones: three } })).toMatch(/^Three zones: us-central1-a, us-central1-b, us-central1-c/)
+  expect(zoneSpread({ definition: { zones: three } })).toBe(3)
+  expect(zoneSpread({ definition: { zones: ['any'] } })).toBe(1)
 })

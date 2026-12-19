@@ -170,7 +170,7 @@ async def test_status_reports_held_machines_for_a_failed_cluster(client):
     client.app.state.engine.kube.set_status("cm-t1", ClusterStatus(3, 1, 3, 0, []))
     await force_state(cid, "failed")
     st = (await client.get(f"/api/clusters/{cid}/status")).json()
-    assert st["held"]["machines"] == 3 and st["held"]["since"] and st["held"]["zone"] == "us-central1-c"
+    assert st["held"]["machines"] == 3 and st["held"]["since"] and st["held"]["zones"] == ["us-central1-c"]
 
 
 async def test_a_reservation_with_no_nodes_yet_is_still_reported_as_held(client):

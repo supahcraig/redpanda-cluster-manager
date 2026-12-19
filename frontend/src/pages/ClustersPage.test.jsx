@@ -11,7 +11,7 @@ vi.mock('../api.js')
 
 const META = { region: 'us-central1', project_id: 'proj-1', zones: ['us-central1-a', 'us-central1-c'] }
 const cluster = (over) => ({
-  id: 1, name: 't1', state: 'running', kafka_nodeport: 31100, zone: 'us-central1-c',
+  id: 1, name: 't1', state: 'running', kafka_nodeport: 31100, zones: ['us-central1-c'], zone: 'us-central1-c',
   definition: { name: 't1', machine_type: 'n2d-standard-16', brokers: 3, disks: 4, zones: ['us-central1-c'] },
   derived: { vcpus: 16, cores: 14, memory_gi: 48, raw_gb: 1500, pvc_gi: 1470 }, ...over,
 })
@@ -57,7 +57,7 @@ test('an empty list offers a new cluster', async () => {
 })
 
 test('one row per cluster with its shape and zone', async () => {
-  api.listClusters.mockResolvedValue([cluster(), cluster({ id: 2, name: 't2', state: 'defined', zone: null,
+  api.listClusters.mockResolvedValue([cluster(), cluster({ id: 2, name: 't2', state: 'defined', zones: [], zone: null,
     definition: { name: 't2', machine_type: 'n2d-standard-8', brokers: 5, disks: 2, zones: ['any'] } })])
   show()
   const row = (await screen.findByText('t1')).closest('tr')

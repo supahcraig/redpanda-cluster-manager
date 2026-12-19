@@ -8,8 +8,8 @@ variable "zones" {
   type        = list(string)
 
   validation {
-    condition     = length(var.zones) >= 2 && length(var.zones) <= 6 && length(distinct(var.zones)) == length(var.zones)
-    error_message = "zones must list 2 to 6 different zones: EKS needs subnets in at least two, and the address plan holds six."
+    condition     = length(var.zones) >= 2 && length(var.zones) <= 3 && length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones must list 2 or 3 different zones: EKS needs subnets in at least two, and a Redpanda cluster is in one zone or in the install's three."
   }
 }
 

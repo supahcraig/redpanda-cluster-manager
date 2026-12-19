@@ -67,7 +67,7 @@ test('a long silence is pointed out, a short one is not', () => {
 
 test('broker changes have their own labels and hints', () => {
   expect(kindLabel('add brokers')).toBe('Adding brokers')
-  expect(kindLabel('remove broker')).toBe('Removing a broker')
+  expect(kindLabel('remove broker')).toBe('Removing brokers')
   const op = { steps: [{ idx: 0, name: 'Drain the broker', status: 'running', output: 'broker 2: 40 partition replicas left to move\n' }] }
   expect(progress(op).hint).toMatch(/moves its data/i)
 })

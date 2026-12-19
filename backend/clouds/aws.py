@@ -145,6 +145,11 @@ class FixtureEc2:
         return set(self._data["zones"])
 
 
+def subnet_map(settings):
+    """The install's private subnet in each zone, from zone=subnet-id pairs."""
+    return dict(pair.strip().split("=", 1) for pair in settings.subnet_ids.split(",") if "=" in pair)
+
+
 class Aws(Cloud):
     internal_lb_annotations = {"service.beta.kubernetes.io/aws-load-balancer-internal": "true"}   # the built-in AWS integration's; it places the load balancer in subnets tagged kubernetes.io/role/internal-elb
     name = "aws"
@@ -223,7 +228,7 @@ class Aws(Cloud):
 
     def tf_variables(self, settings, definition, zones, nodeport):
         s, d = settings, definition
-        subnets = dict(pair.strip().split("=", 1) for pair in s.subnet_ids.split(",") if "=" in pair)
+        subnets = subnet_map(s)
         return {
             # A zone the install has no subnet in is left out of subnet_ids; the module then refuses it by name.
             "region": s.region, "zones": list(zones), "vpc_id": s.vpc_id,
@@ -246,6 +251,24 @@ class Aws(Cloud):
             return list(settings.zone_list)      # not knowing is no reason to refuse; the reservation will say
         return [z for z in settings.zone_list if z in offered]
 
+    def three_zones(self, settings, machine_type=None):
+        reason = super().three_zones(settings, machine_type)
+        if reason:
+            return reason
+        subnets = subnet_map(settings)
+        missing = [z for z in settings.zone_list if not subnets.get(z)]
+        if missing:
+            return f"this install has no private subnet in {', '.join(missing)}"
+        if machine_type:
+            try:
+                offered = self._cached(("zones", machine_type), lambda: self.ec2.offered_zones(machine_type))
+            except CatalogueError:
+                return None                      # not knowing is no reason to refuse; the reservations will say
+            absent = [z for z in settings.zone_list if z not in offered]
+            if absent:
+                return f"{machine_type} is not offered in {', '.join(absent)}"
+        return None
+
     def import_ids(self, variables):
         """AWS names most things with generated IDs, so what a cut-off run left behind is looked up by the name
         Terraform gave it. Only what exists is returned."""
@@ -263,6 +286,10 @@ class Aws(Cloud):
             raise RuntimeError(f"{len(ids)} {what} are named for this cluster ({', '.join(ids)}); "
                                "cancel the one that is not in use, then retry")
         return {address: ids[0] for address, ids in found.items() if ids}
+
+    def held_description(self, name, zones):
+        return (f"the capacity reservations tagged {', '.join(f'cm-{name}-{z}-brokers' for z in zones)}, and any "
+                f"instances of the Auto Scaling groups {', '.join(f'cm-{name}-{z}' for z in zones)}")
 
     async def delete_node(self, settings, zone, node, emit, provider_id=None):
         await asyncio.to_thread(self._delete_node, node, emit)

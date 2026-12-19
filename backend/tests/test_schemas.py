@@ -35,15 +35,34 @@ def test_storage_type_only_local_nvme():
         make(storage_type="pd-ssd")
 
 
-def test_zones_is_a_list_of_exactly_one_zone_name_or_any():
+def test_zones_is_one_zone_any_or_three_zones():
     assert make(zones=["any"]).zones == ["any"]
     assert make(zones=["us-central1-c"]).zones == ["us-central1-c"]
-    with pytest.raises(ValidationError):
+    three = ["us-central1-a", "us-central1-b", "us-central1-c"]
+    assert make(zones=three, brokers=6).zones == three
+    with pytest.raises(ValidationError, match="exactly one zone, or exactly three"):
         make(zones=[])
-    with pytest.raises(ValidationError, match="multi-zone"):
+    with pytest.raises(ValidationError, match="exactly one zone, or exactly three"):
         make(zones=["us-central1-a", "us-central1-b"])
+    with pytest.raises(ValidationError, match="exactly one zone, or exactly three"):
+        make(zones=three + ["us-central1-f"])
+    with pytest.raises(ValidationError, match="exactly one zone, or exactly three"):
+        make(zones=["any", "us-central1-a", "us-central1-b"])     # there is no "any three zones"
     with pytest.raises(ValidationError):
         make(zones=["US Central"])
+
+
+def test_three_zones_must_be_different():
+    with pytest.raises(ValidationError, match="listed twice"):
+        make(zones=["us-central1-a", "us-central1-a", "us-central1-c"])
+
+
+def test_three_zones_need_a_multiple_of_three_brokers():
+    three = ["us-central1-a", "us-central1-b", "us-central1-c"]
+    assert make(zones=three, brokers=3).brokers == 3
+    with pytest.raises(ValidationError, match="multiple of 3"):
+        make(zones=three, brokers=4)
+    assert make(zones=["us-central1-a"], brokers=4).brokers == 4     # one zone: any count
 
 
 def test_client_cidrs_must_parse():

@@ -6,14 +6,15 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 s = Svg(1280, 470, "What Bring up does",
         "Six steps: reserve capacity, create the machines, wait for the nodes, apply the Redpanda resource, "
-        "the brokers start and set their rack to their node's zone, then Console. A zone without capacity refuses "
-        "in seconds and nothing is made; any zone tries the next one.")
+        "the brokers start and set their rack to their node's zone, then Console. Every zone's reservation is made "
+        "before any machine. A zone without capacity refuses in seconds and whatever was reserved is released; any "
+        "zone tries the next one, and a three-zone cluster takes all three zones or none.")
 
 s.text(32, 46, "What Bring up does", "t h", 21)
-s.text(32, 70, "Capacity first: a zone that has none refuses within seconds, and nothing else is made.", "m", 13)
+s.text(32, 70, "Capacity first, in every zone: a zone that has none refuses within seconds, and what was reserved is released.", "m", 13)
 
 steps = [
-    ("Reserve capacity", ["a reservation in the zone,", "billed from now"], "Terraform", "cloud", "b"),
+    ("Reserve capacity", ["one in each zone, before", "any machine; billed from now"], "Terraform", "cloud", "b"),
     ("Create machines", ["node pool or Auto Scaling", "group · client rule"], "Terraform", "cloud", "b"),
     ("Wait for nodes", ["every broker machine", "joins and is Ready"], "Control plane", "cp", "a"),
     ("Apply the resource", ["namespace cm-<name>,", "then the Redpanda resource"], "Control plane", "cp", "a"),
@@ -35,10 +36,11 @@ for i, (title, rows, who, cls, tcls) in enumerate(steps):
 
 s.comment("No capacity")
 s.rect(32, 316, 410, 122, "warn", 10)
-s.text(48, 342, "No capacity in that zone?", "t h", 14)
-s.lines(48, 366, ["Refused within seconds, and nothing was made.",
+s.text(48, 342, "No capacity in a zone?", "t h", 14)
+s.lines(48, 364, ["Refused within seconds; only reservations exist.",
                   "Any zone: the next of the install's zones is tried.",
-                  "A named zone: the bring-up fails and names the zone."], "m", 12.5, 19)
+                  "A named zone: fails and names the zone.",
+                  "Three zones: all three released, then it fails."], "m", 12.5, 18)
 s.path(f"M{X0 + 60},{Y0 + H} L{X0 + 60},314", "ln", "arr")
 s.path(f"M{X0 + 130},314 L{X0 + 130},{Y0 + H + 2}", "ln", "arr", dash=True)
 s.text(X0 + 138, Y0 + H + 26, "next zone", "m", 11.5)
@@ -46,7 +48,7 @@ s.text(X0 + 138, Y0 + H + 26, "next zone", "m", 11.5)
 s.comment("Recorded steps")
 s.rect(464, 316, 784, 122, "panel", 10)
 s.text(480, 342, "Every step is recorded and safe to run again", "t h", 14)
-s.lines(480, 366, ["A failure keeps what was made, and the page says what still bills. Retry continues from the step that failed.",
+s.lines(480, 366, ["Reserving fails: what it made is released and confirmed gone. Later failures keep the machines; the page says what bills.",
                    "Bring down releases everything: the resource and its volumes, then the machines, reservation and client rule.",
                    "If the control plane restarts mid-step, the next run adopts what was made and releases a stale state lock."],
         "m", 12.5, 19)

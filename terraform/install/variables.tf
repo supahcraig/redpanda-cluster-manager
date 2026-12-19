@@ -17,8 +17,8 @@ variable "zones" {
   type        = list(string)
 
   validation {
-    condition     = length(var.zones) > 0
-    error_message = "zones must list at least one zone."
+    condition     = length(var.zones) >= 1 && length(var.zones) <= 3 && length(distinct(var.zones)) == length(var.zones)
+    error_message = "zones must list 1 to 3 different zones: a Redpanda cluster is in one zone or in the install's three."
   }
 }
 

@@ -21,6 +21,19 @@ setting() { sed -n "s/^$1 *= *\"\\([^\"]*\\)\".*/\\1/p" "$2" 2>/dev/null | head 
 aws sts get-caller-identity --query Account --output text >/dev/null 2>&1 \
   || stop "The aws CLI is not logged in to an account. Log in (aws sso login, or aws configure), then run this again."
 
+# No settings file, but an install already exists: settings worked out now would describe a different install
+# (a new address block, other zones), and applying them would rebuild the network under a running host cluster.
+if [ ! -f "$INSTALL" ]; then
+  made="$(terraform -chdir="$TF/install" state list 2>/dev/null | grep -v '^data\.' || true)"
+  if [ -n "$made" ]; then
+    stop "$INSTALL is missing, but an install already exists ($(echo "$made" | wc -l | tr -d ' ') resources in its Terraform state$(echo "$made" | grep -q '^aws_eks_cluster\.host$' && echo ', the host cluster among them')).
+New settings would describe a different install, and applying them would rebuild its network under it. Either:
+  - put back the settings file it was installed with, then run this again; or
+  - remove the install first: put that file back, run make uninstall CLOUD=aws, then delete the file and run this again.
+Its region and zones, if the file is lost: terraform -chdir=$TF/install output. Nothing was changed."
+  fi
+fi
+
 if [ -f "$INSTALL" ]; then
   echo "Install settings: kept $INSTALL as it is."
   region="$(setting region "$INSTALL")"

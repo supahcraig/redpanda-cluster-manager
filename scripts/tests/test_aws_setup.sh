@@ -34,6 +34,7 @@ run() {
     case "$arg" in
       SEED_INSTALL=*)  printf '%s\n' "${arg#SEED_INSTALL=}" > "$WORK/tf/install/terraform.tfvars";;
       SEED_PLATFORM=*) printf '%s\n' "${arg#SEED_PLATFORM=}" > "$WORK/tf/platform/terraform.tfvars";;
+      SEED_STATE=*)    printf '%s\n' "${arg#SEED_STATE=}" > "$WORK/tf/install/terraform.tfstate";;
     esac
   done
   out="$(env "$@" CALLS="$WORK/calls" PATH="$WORK/bin:$PATH" CM_AWS_TF_DIR="$WORK/tf" "$ROOT/scripts/aws-setup.sh" 2>&1)"; rc=$?
@@ -111,6 +112,24 @@ run VPC=vpc-0abc SEED_INSTALL='region = "ap-south-1"' SEED_PLATFORM='image_repos
 [ "$install" = 'region = "ap-south-1"' ] && ok "existing install settings are kept" || bad "existing install settings were changed: $install"
 [ "$platform" = 'image_repository = "example.test/mine"' ] && ok "existing platform settings are kept" || bad "existing platform settings were changed: $platform"
 has "says it kept them" "kept" "$out"
+
+# --- an install that exists but has lost its settings file: no new settings are worked out over it ---
+state() {  # a local Terraform state holding the given resources (type.name pairs)
+  local res="" sep=""
+  for r in "$@"; do
+    res="$res$sep{\"mode\":\"${r%%:*}\",\"type\":\"${r#*:}\",\"name\":\"host\",\"provider\":\"provider[\\\"registry.terraform.io/hashicorp/aws\\\"]\",\"instances\":[{\"attributes\":{\"id\":\"x\"}}]}"; sep=","
+  done
+  printf '{"version":4,"terraform_version":"1.7.4","serial":1,"lineage":"t","outputs":{},"resources":[%s]}' "$res"
+}
+run VPC=vpc-0abc SEED_STATE="$(state managed:aws_eks_cluster managed:aws_vpc data:aws_vpc)"
+[ "$rc" != 0 ] && ok "lost settings over an existing install: stops" || bad "lost settings over an existing install: carried on"
+has "lost settings over an existing install: says the host cluster exists" "2 resources in its Terraform state, the host cluster among them" "$out"
+has "lost settings over an existing install: says how to put it right" "make uninstall CLOUD=aws" "$out"
+[ -z "$install" ] && ok "lost settings over an existing install: writes nothing" || bad "lost settings over an existing install: wrote a file"
+run VPC=vpc-0abc SEED_STATE="$(state data:aws_vpc data:aws_caller_identity)"
+[ "$rc" = 0 ] && ok "a state holding only data sources (nothing made): carries on" || bad "only data sources: stopped: $out"
+run VPC=vpc-0abc SEED_INSTALL='region = "us-east-1"' SEED_STATE="$(state managed:aws_eks_cluster)"
+[ "$rc" = 0 ] && ok "an existing install with its settings file: carries on, keeping the file" || bad "existing install with settings: stopped: $out"
 
 run NO_LOGIN=1
 [ "$rc" != 0 ] && ok "not logged in to AWS: stops" || bad "not logged in: carried on"

@@ -82,7 +82,7 @@ test('definition and storage are shown', async () => {
   expect(defn).toHaveTextContent('4 x 375 GB (1,500 GB)')
   expect(defn).toHaveTextContent('v26.3.1')
   expect(defn).toHaveTextContent('Any zone, secured in us-central1-c')
-  expect(within(defn).getByTestId('client-ranges')).toHaveTextContent('10.1.0.0/1665,53610.1.0.010.1.255.255')
+  expect(within(defn).getByTestId('client-ranges')).toHaveTextContent('10.1.0.0/16: 65,536 addresses, 10.1.0.0 – 10.1.255.255')
   const storage = await waitFor(() => card('Storage'))
   await waitFor(() => expect(storage).toHaveTextContent('csi-driver-lvm-striped-xfs'))
   expect(storage).toHaveTextContent('1,470 Gi')

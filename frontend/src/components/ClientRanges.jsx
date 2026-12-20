@@ -1,26 +1,18 @@
 import { cidrRanges } from '../lib/format.js'
 
-// Each client range with how many addresses it covers and its first and last address.
+// One line per client range: how many addresses it covers, and its first and last address.
 export default function ClientRanges({ cidrs }) {
   const ranges = cidrRanges(Array.isArray(cidrs) ? cidrs.join(',') : cidrs)
   if (!ranges.length) return null
   return (
-    <table className="range-table" data-testid="client-ranges">
-      <thead><tr><th>Range</th><th>Addresses</th><th>First</th><th>Last</th></tr></thead>
-      <tbody>
-        {ranges.map((r, i) => (
-          <tr key={`${r.cidr}-${i}`}>
-            <td className="mono">{r.cidr}</td>
-            {r.error
-              ? <td colSpan={3} className="text-error">{r.error}</td>
-              : <>
-                  <td>{r.addresses.toLocaleString('en-US')}</td>
-                  <td className="mono">{r.first}</td>
-                  <td className="mono">{r.last}</td>
-                </>}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="range-lines" data-testid="client-ranges">
+      {ranges.map((r, i) => (
+        <div key={`${r.cidr}-${i}`} className={r.error ? 'range-bad' : 'range-ok'}>
+          {r.error
+            ? `${r.cidr}: ${r.error}`
+            : `${r.cidr}: ${r.addresses.toLocaleString('en-US')} address${r.addresses === 1 ? '' : 'es'}, ${r.first} – ${r.last}`}
+        </div>
+      ))}
+    </div>
   )
 }

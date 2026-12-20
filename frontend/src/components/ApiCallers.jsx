@@ -194,6 +194,11 @@ function Address({ view }) {
         <div>
           <CopyField name="private address" value={view.address} />
           <div className="text-muted text-small">Paste this into OMB, Settings, Cluster manager address.</div>
+          <div className="text-muted text-small" data-testid="address-timing">
+            A new address can take a few minutes to start working after it appears here: on AWS its name is not found
+            at first, and on either cloud the load balancer is still being set up. If OMB&apos;s test fails right
+            after the address appears, wait two or three minutes and test again.
+          </div>
         </div>
       )}
     </div>

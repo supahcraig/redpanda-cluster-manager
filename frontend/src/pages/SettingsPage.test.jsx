@@ -203,6 +203,7 @@ test('the private address is shown as a URL to copy, with where to paste it', as
   expect(within(section).getByText('http://10.3.0.50')).toBeInTheDocument()
   expect(within(section).getByRole('button', { name: 'Copy private address' })).toBeEnabled()
   expect(section).toHaveTextContent('Paste this into OMB, Settings, Cluster manager address')
+  expect(within(section).getByTestId('address-timing')).toHaveTextContent('wait two or three minutes and test again')
 })
 
 test('when the list and the load balancer disagree it says not applied yet, and what is still admitted', async () => {

@@ -202,6 +202,12 @@ body {
 }
 .chip-remove:hover { opacity: 1; }
 
+.chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
 .chip-input-field {
   flex: 1;
   min-width: 80px;
@@ -1036,6 +1042,7 @@ body {
 .gap-12 { gap: 12px; }
 .gap-16 { gap: 16px; }
 .flex-1 { flex: 1; }
+.flex-2 { flex: 2; }
 
 .empty-state {
   text-align: center;

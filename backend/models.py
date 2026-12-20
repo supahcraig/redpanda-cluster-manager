@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 STATES = ("defined", "building", "running", "changing", "stopping", "failed", "deleting")
 BUSY_STATES = ("building", "changing", "stopping", "deleting")
@@ -62,10 +62,21 @@ class MachineFamily(Base):
 
 
 class ApiCaller(Base):
-    """A private range allowed to call this API through the internal load balancer the app keeps."""
+    """A tool allowed to call this API through the internal load balancer the app keeps: a name for the user,
+    and the private ranges it calls from."""
     __tablename__ = "api_callers"
     name: Mapped[str] = mapped_column(String(40), primary_key=True)
+    added_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    ranges: Mapped[list["ApiCallerRange"]] = relationship(
+        lazy="selectin", order_by="ApiCallerRange.id", cascade="all, delete-orphan")
+
+
+class ApiCallerRange(Base):
+    """One range a caller calls from. A range belongs to one caller only."""
+    __tablename__ = "api_caller_ranges"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
     cidr: Mapped[str] = mapped_column(String(18), unique=True)
+    caller_name: Mapped[str] = mapped_column(ForeignKey("api_callers.name"), index=True)
     added_at: Mapped[datetime] = mapped_column(DateTime, default=now)
 
 

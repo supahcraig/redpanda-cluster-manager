@@ -30,7 +30,10 @@ export const removeFamily = (name) => request('DELETE', `/families/${name}`)
 
 // Private ranges allowed to call this API, and the private address they call it on.
 export const listCallers = () => request('GET', '/callers')
-export const addCaller = (name, cidr) => request('POST', '/callers', { name, cidr })
+export const addCaller = (name, ranges) => request('POST', '/callers', { name, ranges })
+export const addCallerRange = (name, range) => request('POST', `/callers/${encodeURIComponent(name)}/ranges`, { range })
+export const removeCallerRange = (name, range) =>
+  request('DELETE', `/callers/${encodeURIComponent(name)}/ranges/${encodeURIComponent(range)}`)
 export const removeCaller = (name) => request('DELETE', `/callers/${encodeURIComponent(name)}`)
 
 export const listClusters = () => request('GET', '/clusters')

@@ -74,7 +74,9 @@ The cluster manager builds clusters; an OMB rig (`omb-k8s`) can benchmark them. 
 The API is normally reachable only through the UI's public load balancer, which admits your own address. A tool running inside the network, such as OMB, cannot use that. To let it in, open **Settings** and go to **API callers**:
 
 1. **Check both tools are on the same network.** "This install's network" shows the cloud, region and VPC ID (and the project, on GCP), each with a copy button. Compare them with what the other tool shows.
-2. **Add a caller**: a name and the private range the other tool calls from. The install's default client ranges are offered as one-click suggestions. On AWS those are the whole VPC range, which is usually wider than a caller needs, so prefer the caller's own subnet ranges.
+2. **Add a caller: one per tool, with every range it calls from.** "Who is calling" is a label for you, such as "OMB benchmark tool"; it does not affect access. Under "Ranges", type each range and press Enter, a comma or a space, or paste a list: each becomes a chip, and a range that cannot be used is refused there with the reason. OMB on AWS, for example, calls from two private subnets: give both to one caller. The install's default client ranges are offered as suggestions that add a chip. On AWS those are the whole VPC range, which is usually wider than a caller needs, so prefer the caller's own subnet ranges.
+
+   To add a range to a caller later, type its name in "Who is calling": the button becomes "Add to" that caller. Each range in the list has a × that removes just it; removing a caller's last range removes the caller. Remove takes out the caller and all its ranges, after listing every range that will lose access. A range belongs to one caller only.
 3. **Copy the private address** once it appears (a minute or two after the first caller is added) and paste it into the other tool.
 
 What this does: while there is at least one caller, the app keeps one internal load balancer in front of its own API, admitting exactly the callers' ranges. With no callers it does not exist. The public address, its allowlist and each cluster's Console are not changed.
@@ -83,7 +85,7 @@ What this does: while there is at least one caller, the app keeps one internal l
 - **The range must be able to route here**: the same VPC, or a peered one. On GCP the address is regional, so a caller in another region of the same VPC cannot reach it.
 - **"Not applied yet"** means the list and the load balancer disagree, because Kubernetes refused a change. The page shows which ranges the address still admits. This matters most after a remove: until it is applied, the removed range can still call the API. It is tried again with the next change, and when the control plane restarts.
 - **Uninstall removes it.** `make uninstall` deletes this load balancer before it removes the platform, and stops there if it cannot.
-- The callers and the address are also at `GET /api/callers`.
+- The callers and the address are also at `GET /api/callers`: each caller as its name and its list of ranges.
 
 ## Try it without a cloud
 
@@ -392,6 +394,7 @@ The same thing by hand, in order. `REGION` is the install's region (`terraform -
 ## Upgrade notes
 
 - **Past 0.1.10: delete every cluster before upgrading.** A cluster now records the list of zones it holds in place of one zone, and nothing is carried over: a cluster made by 0.1.10 would lose the zone its machines are in.
+- **0.1.15: a caller has a list of ranges.** Nothing to do: each caller made before it becomes a caller with its one range, and the load balancer admits the same ranges as before. To tidy up, add the ranges of callers that are the same tool to one of them, then remove the others.
 - **0.1.12: an install lists every zone, and a three-zone cluster uses any three of them.** The zone cap of 0.1.11 is gone.
   - **AWS: rebuild the install once.** Its subnets are now placed by zone letter, not list position, which moves some of an existing install's subnets. (`make uninstall` works with the old settings file as it is: unset, `host_zones` is the first two zones.) Delete every cluster, `make uninstall CLOUD=aws`, delete `terraform/aws/install/terraform.tfvars` so every zone and the host zones are worked out afresh, then `make install CLOUD=aws VPC=<the same VPC>`. Do not apply the new install over the old one: a zone's new subnet can need the block another zone's old subnet still holds.
   - **GCP: add zones to `zones` at will** and apply; nothing is rebuilt.

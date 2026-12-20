@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { addCaller, listCallers, removeCaller } from '../api.js'
+import { addCaller, addCallerRange, listCallers, removeCaller, removeCallerRange } from '../api.js'
 import CopyField from './CopyField.jsx'
+import RangeChips, { withDraft } from './RangeChips.jsx'
 
 const CLOUDS = { gcp: 'GCP', aws: 'AWS' }
 
@@ -9,7 +10,8 @@ const CLOUDS = { gcp: 'GCP', aws: 'AWS' }
 export default function ApiCallers({ meta }) {
   const [view, setView] = useState(null)
   const [name, setName] = useState('')
-  const [cidr, setCidr] = useState('')
+  const [chips, setChips] = useState([])
+  const [draft, setDraft] = useState('')
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
 
@@ -37,19 +39,39 @@ export default function ApiCallers({ meta }) {
     }
   }
 
+  const callers = view?.callers || []
+  const held = Object.fromEntries(callers.flatMap(c => c.ranges.map(r => [r, c.name])))
+  const existing = callers.find(c => c.name === name.trim())
+  const suggestions = (meta.default_client_cidrs || []).filter(c => !held[c] && !chips.includes(c))
+
   async function add(e) {
     e.preventDefault()
-    if (await change(() => addCaller(name.trim(), cidr.trim()))) { setName(''); setCidr('') }
+    const taken = withDraft(chips, draft, held)
+    if (taken.error) { setError(taken.error); return }
+    setChips(taken.chips)
+    setDraft('')
+    // Ranges for a caller that exists are added one at a time; the list shows whichever went in before a refusal.
+    const done = await change(existing
+      ? async () => { let v; for (const r of taken.chips) v = await addCallerRange(existing.name, r); return v }
+      : () => addCaller(name.trim(), taken.chips))
+    if (done) { setName(''); setChips([]) } else load()
   }
 
+  const gone = (ranges) => `${ranges.join(', ')} will no longer be able to call this API on its private address.`
+
   function remove(caller) {
-    if (!window.confirm(`Remove ${caller.name}? ${caller.cidr} will no longer be able to call this API on its private address.`)) return
+    if (!window.confirm(`Remove ${caller.name}? ${gone(caller.ranges)}`)) return
     change(() => removeCaller(caller.name))
   }
 
-  const callers = view?.callers || []
-  const used = new Set(callers.map(c => c.cidr))
-  const suggestions = (meta.default_client_cidrs || []).filter(c => !used.has(c))
+  function removeRange(caller, range) {
+    const last = caller.ranges.length === 1
+    const ask = last
+      ? `${range} is the last range of ${caller.name}, so ${caller.name} is removed too. ${gone([range])}`
+      : `Remove ${range} from ${caller.name}? ${gone([range])}`
+    if (!window.confirm(ask)) return
+    change(() => removeCallerRange(caller.name, range))
+  }
   const network = [['cloud', CLOUDS[meta.cloud] || meta.cloud], ['project', meta.project_id], ['region', meta.region], ['VPC', meta.vpc_id]]
     .filter(([, value]) => value)
 
@@ -86,11 +108,22 @@ export default function ApiCallers({ meta }) {
         {view && callers.length === 0 && <div className="text-muted">No callers yet. Add one and this install is given a private address.</div>}
         {callers.length > 0 && (
           <table className="table">
-            <thead><tr><th>Name</th><th>Range</th><th /></tr></thead>
+            <thead><tr><th>Who is calling</th><th>Ranges</th><th /></tr></thead>
             <tbody>
               {callers.map(c => (
                 <tr key={c.name}>
-                  <td>{c.name}</td><td><code>{c.cidr}</code></td>
+                  <td>{c.name}</td>
+                  <td>
+                    <div className="chip-list">
+                      {c.ranges.map(r => (
+                        <span key={r} className="chip-value" data-testid="chip">
+                          {r}
+                          <button type="button" className="chip-remove" aria-label={`Remove ${r} from ${c.name}`} disabled={busy}
+                            onClick={() => removeRange(c, r)}>×</button>
+                        </span>
+                      ))}
+                    </div>
+                  </td>
                   <td style={{ textAlign: 'right' }}>
                     <button type="button" className="btn btn-danger btn-sm" aria-label={`Remove ${c.name}`} disabled={busy} onClick={() => remove(c)}>Remove</button>
                   </td>
@@ -103,15 +136,25 @@ export default function ApiCallers({ meta }) {
         <form onSubmit={add}>
           <div className="form-row" style={{ alignItems: 'flex-end' }}>
             <div className="form-group flex-1">
-              <label className="form-label" htmlFor="caller-name">Name</label>
-              <input className="form-input" id="caller-name" value={name} onChange={e => setName(e.target.value)} placeholder="omb nodes" maxLength={40} required />
+              <label className="form-label" htmlFor="caller-name">Who is calling</label>
+              <input className="form-input" id="caller-name" value={name} onChange={e => setName(e.target.value)}
+                placeholder="OMB benchmark tool" maxLength={40} required aria-describedby="caller-name-hint" />
+              <div className="form-hint" id="caller-name-hint">
+                A label for you, such as OMB benchmark tool. It is shown in this list and nowhere else; it does not affect access.
+              </div>
             </div>
-            <div className="form-group flex-1">
-              <label className="form-label" htmlFor="caller-cidr">Range</label>
-              <input className="form-input" id="caller-cidr" value={cidr} onChange={e => setCidr(e.target.value)} placeholder="10.1.0.0/16" required />
+            <div className="form-group flex-2">
+              <label className="form-label" htmlFor="caller-ranges">Ranges</label>
+              <RangeChips id="caller-ranges" label="New ranges" chips={chips} onChange={setChips} held={held}
+                draft={draft} setDraft={setDraft} disabled={busy} />
+              <div className="form-hint">
+                Every range the tool calls from. Enter, a comma or a space adds one; a pasted list adds them all.
+              </div>
             </div>
             <div className="form-group">
-              <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || !cidr.trim()}>Add caller</button>
+              <button type="submit" className="btn btn-primary" disabled={busy || !name.trim() || (!chips.length && !draft.trim())}>
+                {existing ? `Add to ${existing.name}` : 'Add caller'}
+              </button>
             </div>
           </div>
         </form>
@@ -120,7 +163,7 @@ export default function ApiCallers({ meta }) {
             <span className="text-muted text-small">This install&apos;s default client ranges: </span>
             {suggestions.map(c => (
               <button type="button" key={c} className="btn btn-ghost btn-sm" aria-label={`Add ${c}`} disabled={busy}
-                onClick={() => change(() => addCaller(`default-${c.replace('/', '-')}`, c))}>+ {c}</button>
+                onClick={() => setChips([...chips, c])}>+ {c}</button>
             ))}
           </div>
         )}

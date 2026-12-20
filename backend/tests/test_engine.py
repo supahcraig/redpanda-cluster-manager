@@ -3,6 +3,7 @@ import asyncio
 import pytest
 from sqlalchemy import select
 
+import callers
 import database
 from config import Settings
 from engine import Busy, Engine, NothingToRetry, StepDef
@@ -337,3 +338,29 @@ async def test_an_old_database_gains_the_parameters_column(tmp_path, monkeypatch
             assert op.kind == "bring up" and (op.params or {}) == {}
     finally:
         await database._engine.dispose()
+
+
+async def test_an_old_database_keeps_its_callers_each_with_its_one_range(tmp_path, monkeypatch):
+    import sqlite3
+    from models import ApiCaller
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE api_callers (name VARCHAR(40) NOT NULL, cidr VARCHAR(18) NOT NULL, added_at DATETIME, "
+                "PRIMARY KEY (name), UNIQUE (cidr))")
+    con.execute("INSERT INTO api_callers VALUES ('omb nodes', '10.1.0.0/16', '2026-12-01 10:00:00.000000')")
+    con.execute("INSERT INTO api_callers VALUES ('omb pods', '10.68.0.0/14', '2026-12-02 10:00:00.000000')")
+    con.commit(); con.close()
+    monkeypatch.setenv("CM_DB_PATH", str(path))
+    monkeypatch.setattr(database, "SessionLocal", None)
+    for _ in range(2):                                     # and starting again changes nothing
+        await database.init_db()
+        try:
+            async with database.SessionLocal() as db:
+                got = {c.name: ([r.cidr for r in c.ranges], c.added_at.day) for c in await callers.listed(db)}
+            assert got == {"omb nodes": (["10.1.0.0/16"], 1), "omb pods": (["10.68.0.0/14"], 2)}
+            async with database._engine.connect() as conn:
+                cols = {row[1] for row in (await conn.exec_driver_sql("PRAGMA table_info(api_callers)")).fetchall()}
+            assert "cidr" not in cols
+        finally:
+            await database._engine.dispose()
+            monkeypatch.setattr(database, "SessionLocal", None)

@@ -44,6 +44,18 @@ def _add_missing_columns(conn):
         conn.exec_driver_sql("ALTER TABLE clusters ADD COLUMN zones JSON")
     if "zone" in have:
         conn.exec_driver_sql("ALTER TABLE clusters DROP COLUMN zone")
+    # 0.1.15: a caller became a name with one or more ranges. Each old row is a caller with its one range.
+    # SQLite cannot drop a UNIQUE column, so the table is made again without it, in this same transaction.
+    have = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(api_callers)")}
+    if "cidr" in have:
+        conn.exec_driver_sql("INSERT INTO api_caller_ranges (cidr, caller_name, added_at) "
+                             "SELECT cidr, name, added_at FROM api_callers ORDER BY added_at, name")
+        conn.exec_driver_sql("CREATE TABLE api_callers__new (name VARCHAR(40) NOT NULL, added_at DATETIME NOT NULL, "
+                             "PRIMARY KEY (name))")
+        conn.exec_driver_sql("INSERT INTO api_callers__new (name, added_at) "
+                             "SELECT name, COALESCE(added_at, CURRENT_TIMESTAMP) FROM api_callers")
+        conn.exec_driver_sql("DROP TABLE api_callers")
+        conn.exec_driver_sql("ALTER TABLE api_callers__new RENAME TO api_callers")
 
 
 async def get_db():

@@ -1,7 +1,7 @@
-"""API callers: private ranges allowed to call this API, through one internal load balancer the app keeps.
+"""API callers: tools allowed to call this API, through one internal load balancer the app keeps.
 
-The app is told which ranges may call it and knows nothing about who they are. While there is at least one
-caller the load balancer exists and admits exactly their ranges; with none it does not exist.
+A caller is a name, for the user, and the private ranges it calls from. The name does not affect access: the
+load balancer admits every caller's ranges. While there is at least one caller it exists; with none it does not.
 """
 import ipaddress
 import logging
@@ -11,7 +11,7 @@ from sqlalchemy import select
 import render
 from clouds import get_cloud
 from kube import own_namespace
-from models import ApiCaller
+from models import ApiCaller, ApiCallerRange
 
 logger = logging.getLogger(__name__)
 
@@ -45,13 +45,35 @@ def check_cidr(text):
     return text
 
 
+def check_ranges(texts):
+    """At least one range, each one checked; a range given twice counts once. The first bad one refuses them all."""
+    ranges = []
+    for text in texts or []:
+        cidr = check_cidr(text)
+        if cidr not in ranges:
+            ranges.append(cidr)
+    if not ranges:
+        raise CallerError("a caller needs at least one range")
+    return ranges
+
+
 async def listed(db):
     return list((await db.execute(select(ApiCaller).order_by(ApiCaller.name))).scalars())
 
 
+def all_ranges(callers):
+    return [r.cidr for c in callers for r in c.ranges]
+
+
+async def holder(db, cidr):
+    """The caller holding a range, or None."""
+    row = (await db.execute(select(ApiCallerRange).where(ApiCallerRange.cidr == cidr))).scalar_one_or_none()
+    return row.caller_name if row else None
+
+
 async def sync(kube, db):
-    """Make the load balancer admit exactly the stored callers: created with the first, removed with the last."""
-    cidrs = [c.cidr for c in await listed(db)]
+    """Make the load balancer admit exactly the stored ranges: created with the first caller, removed with the last."""
+    cidrs = all_ranges(await listed(db))
     service = render.api_service(cidrs, get_cloud().internal_lb_annotations)
     await kube.apply_api_service(own_namespace(), service)
 
@@ -60,8 +82,9 @@ async def view(kube, db, error=None):
     """The callers, and the load balancer as it is now. `applied` is false while the two disagree, which matters
     most after a failed remove: the list no longer shows a range the address still admits."""
     callers = await listed(db)
-    wanted = sorted({c.cidr for c in callers})
-    out = {"callers": [{"name": c.name, "cidr": c.cidr, "added_at": c.added_at.isoformat()} for c in callers]}
+    wanted = sorted(set(all_ranges(callers)))
+    out = {"callers": [{"name": c.name, "ranges": [r.cidr for r in c.ranges], "added_at": c.added_at.isoformat()}
+                       for c in callers]}
     try:
         live = await kube.api_service(own_namespace())
     except Exception as e:

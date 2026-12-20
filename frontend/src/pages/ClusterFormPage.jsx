@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { createCluster, getCluster, updateCluster } from '../api.js'
+import ClientRanges from '../components/ClientRanges.jsx'
 import KeyValueRows from '../components/KeyValueRows.jsx'
 import { useMeta } from '../context/MetaContext.jsx'
 import { CROSS_ZONE_NOTE, awsBroker, capacity, sizeLabel, startingSize } from '../lib/format.js'
@@ -276,6 +277,7 @@ export default function ClusterFormPage() {
               The address ranges of the machines that will connect to this cluster (for example an OMB rig's nodes and pods),
               comma-separated. A firewall rule lets them reach its Kafka port and broker metrics.
             </div>
+            <ClientRanges cidrs={form.cidrs} />
             {form.cidrs.trim() === '' && (
               <div className="alert alert-warning mt-8" style={{ marginBottom: 0 }}>
                 With no client ranges, no firewall rule is made and nothing outside the host cluster can connect to this

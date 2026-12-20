@@ -92,3 +92,21 @@ export function buildLabel(build) {
     build.built && `built ${build.built}`].filter(Boolean).join('\n')
   return { label, title }
 }
+
+// What an IPv4 range covers: how many addresses, and the first and last. A host address with a prefix counts as
+// its network, as the API takes it (10.1.2.3/16 is 10.1.0.0/16). Anything else gives { cidr, error }.
+export function cidrRange(text) {
+  const cidr = text.trim()
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(cidr)
+  const octets = m ? m.slice(1, 5).map(Number) : []
+  const prefix = m && m[5] !== undefined ? Number(m[5]) : 32
+  if (!m || octets.some(o => o > 255) || prefix > 32) return { cidr, error: 'not an IPv4 range' }
+  const ip = octets.reduce((n, o) => n * 256 + o, 0)
+  const size = 2 ** (32 - prefix)
+  const first = Math.floor(ip / size) * size
+  const dotted = (n) => [24, 16, 8, 0].map(s => Math.floor(n / 2 ** s) % 256).join('.')
+  return { cidr, addresses: size, first: dotted(first), last: dotted(first + size - 1) }
+}
+
+// The ranges in a comma-separated field.
+export const cidrRanges = (text) => text.split(',').map(s => s.trim()).filter(Boolean).map(cidrRange)

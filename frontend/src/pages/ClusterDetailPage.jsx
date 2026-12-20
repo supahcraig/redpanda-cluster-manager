@@ -6,6 +6,7 @@ import {
 } from '../api.js'
 import BrandIcon from '../components/BrandIcon.jsx'
 import BrokerControls from '../components/BrokerControls.jsx'
+import ClientRanges from '../components/ClientRanges.jsx'
 import CopyField from '../components/CopyField.jsx'
 import OperationLog from '../components/OperationLog.jsx'
 import OperationStatus from '../components/OperationStatus.jsx'
@@ -171,7 +172,7 @@ export default function ClusterDetailPage() {
             ['Zone', zoneSentence(cluster)],
             ['Redpanda version', d.redpanda_version],
             ['Redpanda per broker', `${d.cores || cluster.derived.cores} cores, ${d.memory_gi || cluster.derived.memory_gi} Gi`],
-            ['Client ranges', d.client_cidrs.length ? d.client_cidrs.join(', ') : 'None: no firewall rule'],
+            ['Client ranges', d.client_cidrs.length ? <ClientRanges cidrs={d.client_cidrs} /> : 'None: no firewall rule'],
             ['Kafka NodePort', cluster.kafka_nodeport],
           ]} />
         </Card>

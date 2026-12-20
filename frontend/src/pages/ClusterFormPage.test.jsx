@@ -105,6 +105,19 @@ test('a new cluster starts with the install\'s default client ranges, and says w
   expect(screen.getByText(/nothing outside the host cluster can connect/i)).toBeInTheDocument()
 })
 
+test('each client range shows its address count and its first and last address, as typed', async () => {
+  show()
+  const field = await screen.findByLabelText('Client ranges')
+  const table = await screen.findByTestId('client-ranges')
+  const rows = () => within(screen.getByTestId('client-ranges')).getAllByRole('row').slice(1).map(r => r.textContent)
+  expect(table).toBeInTheDocument()
+  expect(rows()).toEqual(['10.1.0.0/1665,53610.1.0.010.1.255.255', '10.68.0.0/14262,14410.68.0.010.71.255.255'])
+  await userEvent.clear(field)
+  expect(screen.queryByTestId('client-ranges')).toBeNull()
+  await userEvent.type(field, '10.0.128.0/18, 10.0.0.0/40')
+  expect(rows()).toEqual(['10.0.128.0/1816,38410.0.128.010.0.191.255', '10.0.0.0/40not an IPv4 range'])
+})
+
 test('raw overrides use dotted paths and typed values', async () => {
   api.createCluster.mockResolvedValue({ id: 7 })
   show()

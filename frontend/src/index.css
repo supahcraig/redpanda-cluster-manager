@@ -1474,3 +1474,37 @@ body {
 .broker-count { width: 72px; }
 .broker-skip { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .broker-controls > .text-muted { flex-basis: 100%; }
+
+.range-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-top: 8px;
+}
+
+.range-table th,
+.range-table td {
+  text-align: left;
+  padding: 3px 16px 3px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.range-table th {
+  color: var(--color-text-muted);
+  font-weight: 500;
+}
+
+.range-table td:nth-child(2) {
+  text-align: right;
+}
+
+.range-table .mono {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+.range-table .text-error {
+  color: var(--color-error);
+}
+
+.connection-grid .range-table {
+  margin-top: 0;
+}
